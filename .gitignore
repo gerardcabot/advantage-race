@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+data_cache/
+*.parquet
+*.jsonl
+*.jsonl.gz
+dist/

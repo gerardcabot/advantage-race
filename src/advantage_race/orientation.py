@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from scipy.optimize import least_squares
+
+SOURCE_SHOTS = "shots"
+SOURCE_OPPONENT = "opponent"
+SOURCE_UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True)
+class Hoop:
+    x: float
+    y: float
+    median_abs_residual: float
+    n_shots: int
+
+    def as_array(self) -> np.ndarray:
+        return np.array([self.x, self.y])
+
+
+def with_location(shots: pd.DataFrame) -> pd.DataFrame:
+    located = shots[shots["location"].map(lambda value: isinstance(value, list))]
+    coordinates = pd.DataFrame(
+        located["location"].tolist(), index=located.index, columns=["loc_x", "loc_y"]
+    )
+    return located.join(coordinates)
+
+
+def estimate_hoop(shots: pd.DataFrame) -> Hoop:
+    located = with_location(shots).dropna(subset=["distance"])
+    points = located[["loc_x", "loc_y"]].to_numpy(dtype=float)
+    distances = located["distance"].to_numpy(dtype=float)
+    start = points.mean(axis=0)
+
+    def residuals(hoop: np.ndarray) -> np.ndarray:
+        return np.hypot(points[:, 0] - hoop[0], points[:, 1] - hoop[1]) - distances
+
+    fit = least_squares(residuals, start)
+    return Hoop(
+        x=float(fit.x[0]),
+        y=float(fit.x[1]),
+        median_abs_residual=float(np.median(np.abs(fit.fun))),
+        n_shots=len(located),
+    )
+
+
+def shooter_positions(shots: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+    located = with_location(shots)
+    keyed = located[["id", "period", "offTeamId", "shooterId", "startFrame", "loc_x", "loc_y"]].rename(
+        columns={"startFrame": "frameIdx", "shooterId": "playerId"}
+    )
+    tracked = players[["frameIdx", "playerId", "x", "y", "predError"]].rename(
+        columns={"x": "raw_x", "y": "raw_y"}
+    )
+    return keyed.merge(tracked, on=["frameIdx", "playerId"], how="inner", validate="one_to_one")
+
+
+def _vote_margins(positions: pd.DataFrame) -> pd.Series:
+    kept = np.hypot(positions["raw_x"] - positions["loc_x"], positions["raw_y"] - positions["loc_y"])
+    flipped = np.hypot(-positions["raw_x"] - positions["loc_x"], -positions["raw_y"] - positions["loc_y"])
+    return kept - flipped
+
+
+def estimate_attacking_directions(shots: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+    positions = shooter_positions(shots, players)
+    positions = positions.assign(margin=_vote_margins(positions))
+    rows: list[dict[str, object]] = []
+    for (period, team_id), group in positions.groupby(["period", "offTeamId"]):
+        total = group["margin"].sum()
+        if total == 0:
+            continue
+        flip = bool(total > 0)
+        agreement = float((np.sign(group["margin"]) == np.sign(total)).mean())
+        rows.append(
+            {
+                "period": int(period),
+                "teamId": int(team_id),
+                "flip": flip,
+                "n_shots": len(group),
+                "agreement": agreement,
+                "source": SOURCE_SHOTS,
+            }
+        )
+    directions = pd.DataFrame(
+        rows, columns=["period", "teamId", "flip", "n_shots", "agreement", "source"]
+    )
+    return _fill_from_opponent(directions, players)
+
+
+def _fill_from_opponent(directions: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+    known = {(int(r.period), int(r.teamId)): bool(r.flip) for r in directions.itertuples()}
+    teams_by_period = players.groupby("period")["teamId"].unique()
+    extra: list[dict[str, object]] = []
+    for period, teams in teams_by_period.items():
+        for team in map(int, teams):
+            if (int(period), team) in known:
+                continue
+            opponents = [int(other) for other in teams if int(other) != team]
+            opponent_flip = next(
+                (known[(int(period), other)] for other in opponents if (int(period), other) in known),
+                None,
+            )
+            extra.append(
+                {
+                    "period": int(period),
+                    "teamId": team,
+                    "flip": pd.NA if opponent_flip is None else (not opponent_flip),
+                    "n_shots": 0,
+                    "agreement": np.nan,
+                    "source": SOURCE_UNRESOLVED if opponent_flip is None else SOURCE_OPPONENT,
+                }
+            )
+    if not extra:
+        return directions
+    combined = pd.concat([directions, pd.DataFrame(extra)], ignore_index=True)
+    return combined.sort_values(["period", "teamId"]).reset_index(drop=True)
+
+
+def possession_hoop_directions(possessions: pd.DataFrame) -> pd.DataFrame:
+    votes = (
+        possessions.groupby(["period", "offTeamId"])["leftHoop"]
+        .agg(lambda column: bool(column.mean() > 0.5))
+        .rename("left_hoop")
+        .reset_index()
+        .rename(columns={"offTeamId": "teamId"})
+    )
+    votes["flip"] = ~votes["left_hoop"]
+    return votes[["period", "teamId", "flip"]]
+
+
+def agreement_with_possessions(directions: pd.DataFrame, possessions: pd.DataFrame) -> float:
+    documented = possession_hoop_directions(possessions)
+    merged = directions.dropna(subset=["flip"]).merge(
+        documented, on=["period", "teamId"], suffixes=("", "_possessions")
+    )
+    if merged.empty:
+        return float("nan")
+    return float((merged["flip"].astype(bool) == merged["flip_possessions"]).mean())
+
+
+def to_offense_frame(
+    table: pd.DataFrame,
+    directions: pd.DataFrame,
+    team_id: int,
+    x_column: str = "x",
+    y_column: str = "y",
+) -> pd.DataFrame:
+    team = directions[directions["teamId"] == team_id]
+    sign_by_period = {
+        int(row.period): (np.nan if pd.isna(row.flip) else (-1.0 if row.flip else 1.0))
+        for row in team.itertuples()
+    }
+    sign = table["period"].map(sign_by_period).astype(float)
+    oriented = table.copy()
+    oriented[x_column] = table[x_column] * sign
+    oriented[y_column] = table[y_column] * sign
+    return oriented

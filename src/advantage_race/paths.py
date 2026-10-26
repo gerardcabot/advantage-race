@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_CACHE_DIR = Path(".cache/advantage_race")
+
+
+@dataclass(frozen=True)
+class GamePaths:
+    cache_dir: Path
+    game_id: int
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.cache_dir / "raw" / str(self.game_id)
+
+    @property
+    def events(self) -> Path:
+        return self.raw_dir / f"{self.game_id}_dynamic_events.json"
+
+    @property
+    def game_data(self) -> Path:
+        return self.raw_dir / f"{self.game_id}_game_data.json"
+
+    @property
+    def tracking(self) -> Path:
+        return self.raw_dir / f"{self.game_id}_tracking_data.jsonl.gz"
+
+    @property
+    def tracking_pointer(self) -> Path:
+        return self.raw_dir / f"{self.game_id}_tracking_data.lfs_pointer"
+
+    @property
+    def parquet_dir(self) -> Path:
+        return self.cache_dir / "parquet" / str(self.game_id)
+
+    def parquet(self, table: str, oid: str) -> Path:
+        return self.parquet_dir / f"{table}_{oid[:16]}.parquet"
