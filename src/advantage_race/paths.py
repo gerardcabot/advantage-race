@@ -45,3 +45,13 @@ class GamePaths:
 
     def parquet(self, table: str, key: str) -> Path:
         return self.parquet_dir / f"{table}_{key}.parquet"
+
+    @property
+    def smoothed_dir(self) -> Path:
+        return self.parquet_dir / "smoothed"
+
+    def smoothed(self, table: str, key: str) -> Path:
+        return self.smoothed_dir / f"{table}_{key}.parquet"
+
+    def smoothed_meta(self, key: str) -> Path:
+        return self.smoothed_dir / f"meta_{key}.json"

@@ -17,12 +17,14 @@ from advantage_race.orientation import (
     estimate_hoop,
     to_offense_frame,
 )
+from advantage_race.smoothing import SmoothedTracking, load_smoothed_tracking
 from advantage_race.sync import SyncReport, sync_report
 
 __all__ = [
     "ChecksumError",
     "Hoop",
     "LfsPointer",
+    "SmoothedTracking",
     "SyncReport",
     "TrackingData",
     "acquire_games",
@@ -32,6 +34,7 @@ __all__ = [
     "load_events",
     "load_game_data",
     "load_player_aliases",
+    "load_smoothed_tracking",
     "load_tracking",
     "parse_lfs_pointer",
     "sync_report",

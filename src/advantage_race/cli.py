@@ -20,6 +20,8 @@ from advantage_race.orientation import (
     estimate_hoop,
 )
 from advantage_race.paths import DEFAULT_CACHE_DIR
+from advantage_race.smoothing import load_smoothed_tracking
+from advantage_race.smoothing_report import GameReport, format_report, game_report
 from advantage_race.sync import (
     classify_residuals,
     oriented_shooter_errors,
@@ -47,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser = argparse.ArgumentParser(prog="advantage-race")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("fetch", "build", "validate-sync"):
+    for name in ("fetch", "build", "validate-sync", "smoothing-report"):
         commands.add_parser(name, parents=[shared])
     return parser
 
@@ -66,14 +68,23 @@ def run(arguments: argparse.Namespace) -> int:
     if arguments.command == "fetch":
         return 0
     failed = False
+    reports: list[GameReport] = []
     aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
     for game_id, paths in acquired.items():
         game_data = load_game_data(paths, aliases)
         tracking = load_tracking(paths, game_data, aliases)
         if arguments.command == "build":
-            print(f"{game_id}: frames={len(tracking.frames)} player_rows={len(tracking.players)}")
+            smoothed = load_smoothed_tracking(paths, game_data, aliases)
+            print(
+                f"{game_id}: frames={len(tracking.frames)} player_rows={len(tracking.players)} "
+                f"keyframe_rate={smoothed.source_rate_hz:g}Hz cutoff={smoothed.cutoff_hz:g}Hz "
+                f"glitch_frames={smoothed.players['glitch'].mean():.4f}"
+            )
             continue
         events = load_events(paths, aliases)
+        if arguments.command == "smoothing-report":
+            reports.append(game_report(game_id, tracking, events, load_smoothed_tracking(paths, game_data, aliases)))
+            continue
         shots = events["shots"]
         directions = estimate_attacking_directions(shots, tracking.players)
         hoop = estimate_hoop(shots)
@@ -93,6 +104,8 @@ def run(arguments: argparse.Namespace) -> int:
         for failure in failures:
             print(f"{game_id}: FAIL {failure}", file=sys.stderr)
         failed = failed or bool(failures)
+    if reports:
+        print(format_report(reports))
     return 1 if failed else 0
 
 
