@@ -64,15 +64,16 @@ def sync_report(shots: pd.DataFrame, players: pd.DataFrame, directions: pd.DataF
     )
 
 
-def float_zero_tolerance(errors: pd.DataFrame) -> float:
-    scale = float(errors[["loc_x", "loc_y", "trk_x", "trk_y"]].abs().max().max())
-    return float(np.finfo(float).eps) * scale
+class MissingShotAttributeError(ValueError):
+    pass
 
 
 def classify_residuals(errors: pd.DataFrame, shots: pd.DataFrame, hoop: Hoop) -> pd.DataFrame:
-    nonzero = errors[errors["error_ft"] > float_zero_tolerance(errors)]
+    nonzero = errors[errors["error_ft"] > 0]
     attributes = shots[["id", "shotType", "three"]]
-    merged = nonzero.merge(attributes, on="id", how="left", validate="one_to_one")
+    merged = nonzero.merge(attributes, on="id", how="inner", validate="one_to_one")
+    if len(merged) != len(nonzero) or merged["three"].isna().any():
+        raise MissingShotAttributeError("non-zero sync error shots must each have a shot row with a non-missing `three` flag")
     hoop_x, hoop_y = hoop.x, hoop.y
     track_dx = merged["trk_x"] - hoop_x
     track_dy = merged["trk_y"] - hoop_y

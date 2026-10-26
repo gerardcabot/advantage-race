@@ -13,6 +13,7 @@ from advantage_race.orientation import (
     SOURCE_UNRESOLVED,
     DuplicateShooterFrameError,
     MissingDirectionError,
+    NoLocatedShotsError,
     agreement_with_possessions,
     estimate_attacking_directions,
     estimate_hoop,
@@ -144,3 +145,12 @@ def test_duplicate_tracking_rows_for_shooter_frame_raise(tmp_path: Path, synthet
     duplicated = pd.concat([tracking.players, row], ignore_index=True)
     with pytest.raises(DuplicateShooterFrameError, match="10, 101"):
         estimate_attacking_directions(synthetic_shots, duplicated)
+
+
+def test_empty_shots_frame_gives_empty_results_and_clear_hoop_error(tmp_path: Path, synthetic_frames) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    for shots in (pd.DataFrame(), pd.DataFrame(columns=["id", "location"])):
+        directions = estimate_attacking_directions(shots, tracking.players)
+        assert directions["flip"].isna().all() and set(directions["source"]) == {SOURCE_UNRESOLVED}
+        with pytest.raises(NoLocatedShotsError):
+            estimate_hoop(shots)

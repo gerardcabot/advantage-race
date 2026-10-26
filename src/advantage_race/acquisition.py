@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -11,11 +11,13 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Protocol, TypeVar
 
 from advantage_race.aliases import parse_player_aliases
-from advantage_race.io_utils import part_path, write_bytes_atomic, write_text_atomic
+from advantage_race.io_utils import part_path, remove_stale_parts, write_bytes_atomic, write_text_atomic
 from advantage_race.paths import GamePaths
 
 DATASET_REPO = "SkillCorner/opendata-basketball"
@@ -26,10 +28,10 @@ MATCHES_INDEX = "data/matches.json"
 ALIASES_FILE = "data/player_id_aliases.csv"
 HASH_CHUNK_BYTES = 1 << 20
 LFS_SPEC_HEADER = b"version https://git-lfs.github.com/spec/v1"
-DEFAULT_TIMEOUT_S = 60.0
-DEFAULT_MAX_ATTEMPTS = 3
-DEFAULT_BACKOFF_S = 2.0
-RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRYABLE_HTTP_STATUS = frozenset({408, 429, 503})
+RETRY_AFTER_HTTP_STATUS = frozenset({429, 503})
+RETRY_AFTER_HEADER = "Retry-After"
+GIT_DATA_PATHSPEC = "data"
 
 _POINTER_OID = re.compile(r"^oid sha256:([0-9a-f]{64})$", re.MULTILINE)
 _POINTER_SIZE = re.compile(r"^size (\d+)$", re.MULTILINE)
@@ -49,6 +51,14 @@ class CommitMismatchError(RuntimeError):
     pass
 
 
+class CloneDirtyError(RuntimeError):
+    pass
+
+
+class GitUnavailableError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class LfsPointer:
     oid: str
@@ -56,10 +66,19 @@ class LfsPointer:
 
 
 @dataclass(frozen=True)
+class RetryPolicy:
+    max_attempts: int
+    backoff_s: float
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1 or self.backoff_s < 0:
+            raise ValueError("max_attempts must be at least 1 and backoff_s non-negative")
+
+
+@dataclass(frozen=True)
 class NetworkPolicy:
-    timeout_s: float = DEFAULT_TIMEOUT_S
-    max_attempts: int = DEFAULT_MAX_ATTEMPTS
-    backoff_s: float = DEFAULT_BACKOFF_S
+    timeout_s: float | None = None
+    retry: RetryPolicy | None = None
 
 
 def parse_lfs_pointer(text: str) -> LfsPointer:
@@ -122,6 +141,26 @@ class Transport(Protocol):
     def download(self, url: str, destination: Path) -> None: ...
 
 
+def parse_retry_after(value: str, now: datetime | None = None) -> float | None:
+    text = value.strip()
+    if text.isascii() and text.isdigit():
+        return float(text)
+    try:
+        moment = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    return max(0.0, (moment - (now or datetime.now(UTC))).total_seconds())
+
+
+def _retry_after_seconds(error: urllib.error.HTTPError) -> float | None:
+    if error.code not in RETRY_AFTER_HTTP_STATUS or error.headers is None:
+        return None
+    header = error.headers.get(RETRY_AFTER_HEADER)
+    return None if header is None else parse_retry_after(header)
+
+
 class HttpTransport:
     def __init__(
         self,
@@ -131,24 +170,35 @@ class HttpTransport:
         self.policy = policy or NetworkPolicy()
         self.sleep = sleep
 
+    def _open(self, url: str) -> http.client.HTTPResponse:
+        if self.policy.timeout_s is None:
+            return urllib.request.urlopen(url)
+        return urllib.request.urlopen(url, timeout=self.policy.timeout_s)
+
     def _attempt(self, operation: Callable[[], T], url: str) -> T:
+        retry = self.policy.retry
+        attempts = retry.max_attempts if retry is not None else 1
         last_error: Exception | None = None
-        for attempt in range(1, self.policy.max_attempts + 1):
+        for attempt in range(1, attempts + 1):
+            delay = retry.backoff_s if retry is not None else 0.0
             try:
                 return operation()
             except urllib.error.HTTPError as error:
-                if error.code not in RETRYABLE_HTTP_STATUS:
+                if error.code not in RETRYABLE_HTTP_STATUS or retry is None:
                     raise
                 last_error = error
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                advised = _retry_after_seconds(error)
+                if advised is not None:
+                    delay = advised
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
                 last_error = error
-            if attempt < self.policy.max_attempts:
-                self.sleep(self.policy.backoff_s * 2 ** (attempt - 1))
-        raise DownloadError(f"{url}: failed after {self.policy.max_attempts} attempts") from last_error
+            if attempt < attempts:
+                self.sleep(delay)
+        raise DownloadError(f"{url}: failed after {attempts} attempts") from last_error
 
     def read_bytes(self, url: str) -> bytes:
         def operation() -> bytes:
-            with urllib.request.urlopen(url, timeout=self.policy.timeout_s) as response:
+            with self._open(url) as response:
                 data: bytes = response.read()
             return data
 
@@ -156,24 +206,31 @@ class HttpTransport:
 
     def download(self, url: str, destination: Path) -> None:
         def operation() -> None:
-            with urllib.request.urlopen(url, timeout=self.policy.timeout_s) as response, destination.open("wb") as handle:
+            with self._open(url) as response, destination.open("wb") as handle:
                 shutil.copyfileobj(response, handle, HASH_CHUNK_BYTES)
 
         self._attempt(operation, url)
 
 
+def _git(clone_dir: Path, *arguments: str) -> str:
+    try:
+        result = subprocess.run(["git", "-C", str(clone_dir), *arguments], capture_output=True, text=True, check=True)
+    except FileNotFoundError as error:
+        raise GitUnavailableError(f"git executable not found; it is required to verify the clone {clone_dir}") from error
+    except subprocess.CalledProcessError as error:
+        raise GitUnavailableError(f"git {' '.join(arguments)} failed in {clone_dir}: {error.stderr.strip()}") from error
+    return result.stdout.strip()
+
+
 def verify_clone_commit(clone_dir: Path) -> None:
     if not (clone_dir / ".git").exists():
         return
-    result = subprocess.run(
-        ["git", "-C", str(clone_dir), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    head = result.stdout.strip()
+    head = _git(clone_dir, "rev-parse", "HEAD")
     if head != DATASET_COMMIT:
         raise CommitMismatchError(f"clone {clone_dir} is at {head}, pipeline is pinned to {DATASET_COMMIT}")
+    changes = _git(clone_dir, "status", "--porcelain", "--", GIT_DATA_PATHSPEC)
+    if changes:
+        raise CloneDirtyError(f"clone {clone_dir} has uncommitted changes under {GIT_DATA_PATHSPEC}/:\n{changes}")
 
 
 def _parse_json(data: bytes, label: str) -> None:
@@ -265,14 +322,13 @@ def _seed_candidates(seed_dir: Path, game_id: int) -> list[Path]:
     ]
 
 
-def _link_or_copy(source: Path, destination: Path) -> None:
-    destination.unlink(missing_ok=True)
+def _copy_atomic(source: Path, destination: Path) -> None:
+    partial = part_path(destination)
     try:
-        os.link(source, destination)
-    except OSError:
-        partial = part_path(destination)
         shutil.copyfile(source, partial)
         partial.replace(destination)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _local_sources(game_id: int, clone_dir: Path | None, seed_dir: Path | None) -> list[Path]:
@@ -297,15 +353,17 @@ def _fetch_tracking(
     paths.tracking.parent.mkdir(parents=True, exist_ok=True)
     for candidate in _local_sources(game_id, clone_dir, seed_dir):
         if candidate.is_file() and matches_pointer(candidate, pointer):
-            _link_or_copy(candidate, paths.tracking)
+            _copy_atomic(candidate, paths.tracking)
             record_verified(paths, pointer)
             return
     partial = part_path(paths.tracking)
-    transport.download(f"{LFS_MEDIA_BASE}/{_repo_match_path(game_id, 'tracking_data.jsonl.gz')}", partial)
-    if not matches_pointer(partial, pointer):
+    try:
+        transport.download(f"{LFS_MEDIA_BASE}/{_repo_match_path(game_id, 'tracking_data.jsonl.gz')}", partial)
+        if not matches_pointer(partial, pointer):
+            raise ChecksumError(f"game {game_id}: downloaded tracking does not match LFS pointer oid {pointer.oid}")
+        partial.replace(paths.tracking)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ChecksumError(f"game {game_id}: downloaded tracking does not match LFS pointer oid {pointer.oid}")
-    partial.replace(paths.tracking)
     record_verified(paths, pointer)
 
 
@@ -320,8 +378,10 @@ def acquire_games(
     if clone_dir is not None:
         verify_clone_commit(clone_dir)
     acquired: dict[int, GamePaths] = {}
+    remove_stale_parts(cache_dir / "raw")
     for game_id in game_ids:
         paths = GamePaths(cache_dir, game_id)
+        remove_stale_parts(paths.raw_dir)
         _fetch_aliases(paths, clone_dir, active_transport)
         _fetch_small_file(game_id, "dynamic_events.json", paths.events, clone_dir, active_transport)
         _fetch_small_file(game_id, "game_data.json", paths.game_data, clone_dir, active_transport)

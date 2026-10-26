@@ -6,14 +6,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from advantage_race.acquisition import (
-    DEFAULT_BACKOFF_S,
-    DEFAULT_MAX_ATTEMPTS,
-    DEFAULT_TIMEOUT_S,
     HttpTransport,
     NetworkPolicy,
+    RetryPolicy,
     acquire_games,
     list_game_ids,
 )
+from advantage_race.aliases import load_player_aliases
 from advantage_race.loaders import load_events, load_game_data, load_tracking
 from advantage_race.orientation import (
     agreement_with_possessions,
@@ -36,9 +35,16 @@ def build_parser() -> argparse.ArgumentParser:
     shared.add_argument("--clone-dir", type=Path, default=None)
     shared.add_argument("--seed-dir", type=Path, default=None)
     shared.add_argument("--games", type=int, nargs="+", default=None)
-    shared.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="seconds per HTTP request")
-    shared.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="attempts per HTTP request")
-    shared.add_argument("--backoff", type=float, default=DEFAULT_BACKOFF_S, help="first retry delay in seconds, doubled each retry")
+    shared.add_argument("--timeout", type=float, default=None, help="seconds per blocking socket operation; default: no timeout")
+    shared.add_argument(
+        "--max-attempts", type=int, default=None, help="attempts per HTTP request; requires --backoff; default: one attempt"
+    )
+    shared.add_argument(
+        "--backoff",
+        type=float,
+        default=None,
+        help="seconds to wait between attempts when the server sends no Retry-After; requires --max-attempts",
+    )
     parser = argparse.ArgumentParser(prog="advantage-race")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("fetch", "build", "validate-sync"):
@@ -46,20 +52,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
+    if (arguments.max_attempts is None) != (arguments.backoff is None):
+        raise SystemExit("--max-attempts and --backoff must be given together")
+    retry = None if arguments.max_attempts is None else RetryPolicy(arguments.max_attempts, arguments.backoff)
+    return NetworkPolicy(arguments.timeout, retry)
+
+
 def run(arguments: argparse.Namespace) -> int:
-    transport = HttpTransport(NetworkPolicy(arguments.timeout, arguments.max_attempts, arguments.backoff))
+    transport = HttpTransport(network_policy(arguments))
     game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
     acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
     if arguments.command == "fetch":
         return 0
     failed = False
+    aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
     for game_id, paths in acquired.items():
-        game_data = load_game_data(paths)
-        tracking = load_tracking(paths, game_data)
+        game_data = load_game_data(paths, aliases)
+        tracking = load_tracking(paths, game_data, aliases)
         if arguments.command == "build":
             print(f"{game_id}: frames={len(tracking.frames)} player_rows={len(tracking.players)}")
             continue
-        events = load_events(paths)
+        events = load_events(paths, aliases)
         shots = events["shots"]
         directions = estimate_attacking_directions(shots, tracking.players)
         hoop = estimate_hoop(shots)

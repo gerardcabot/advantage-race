@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from advantage_race.loaders import cache_key, load_events, load_game_data, load_tracking, parse_tracking, schema_version
+from advantage_race.loaders import SCHEMA_VERSION, cache_key, load_events, load_game_data, load_tracking, parse_tracking
 from advantage_race.paths import GamePaths
 from tests.conftest import (
     AWAY_PLAYERS,
@@ -73,7 +73,64 @@ def test_cache_key_changes_with_oid_and_game_data() -> None:
     other = game_data()
     other["homeTeam"] = {"teamId": 77, "teamName": "H", "players": []}
     assert cache_key("a" * 64, other) != base
-    assert schema_version() in base
+    assert f"_v{SCHEMA_VERSION}_" in base
+
+
+SCHEMAS_BY_VERSION = {
+    1: {
+        "frames": {
+            "frameIdx": "int64",
+            "wallClock": "int64",
+            "period": "int64",
+            "gameClock": "float64",
+            "shotClock": "float64",
+            "gameClockStopped": "bool",
+            "ball_x": "float64",
+            "ball_y": "float64",
+            "ball_z": "float64",
+            "ball_speed": "float64",
+            "ball_isDetected": "float64",
+            "ball_predError": "float64",
+            "n_home": "int8",
+            "n_away": "int8",
+        },
+        "players": {
+            "frameIdx": "int32",
+            "period": "int8",
+            "teamId": "int32",
+            "side": "category",
+            "playerId": "int64",
+            "x": "float64",
+            "y": "float64",
+            "speed": "float32",
+            "isDetected": "bool",
+            "predError": "float32",
+        },
+    },
+}
+
+
+def test_parsed_schema_matches_the_declared_schema_version(tmp_path: Path, synthetic_frames: list[dict[str, object]]) -> None:
+    tracking = parse_tracking(build_paths(tmp_path, synthetic_frames).tracking, game_data())
+    observed = {
+        "frames": {name: str(dtype) for name, dtype in tracking.frames.dtypes.items()},
+        "players": {name: str(dtype) for name, dtype in tracking.players.dtypes.items()},
+    }
+    assert SCHEMAS_BY_VERSION[SCHEMA_VERSION] == observed
+
+
+def test_stale_part_and_old_key_files_are_removed_after_rebuild(tmp_path: Path, synthetic_frames: list[dict[str, object]]) -> None:
+    paths = build_paths(tmp_path, synthetic_frames)
+    paths.parquet_dir.mkdir(parents=True)
+    leftovers = [
+        paths.parquet_dir / "frames_old.parquet",
+        paths.parquet_dir / "frames_old.parquet.123.abc.part",
+    ]
+    for leftover in leftovers:
+        leftover.write_bytes(b"x")
+    load_tracking(paths)
+    assert not any(leftover.exists() for leftover in leftovers)
+    assert len(list(paths.parquet_dir.iterdir())) == 2
 
 
 def test_changed_game_data_does_not_reuse_stale_cache(tmp_path: Path, synthetic_frames: list[dict[str, object]]) -> None:

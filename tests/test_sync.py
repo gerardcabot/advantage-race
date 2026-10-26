@@ -13,6 +13,7 @@ from advantage_race.orientation import Hoop, estimate_attacking_directions
 from advantage_race.paths import GamePaths
 from advantage_race.sync import (
     DOCUMENTED_PRED_ERROR_COVERAGE,
+    MissingShotAttributeError,
     SyncReport,
     classify_residuals,
     oriented_shooter_errors,
@@ -103,6 +104,17 @@ def test_classify_residuals_empty_when_all_exact(tmp_path: Path, synthetic_frame
     directions = estimate_attacking_directions(synthetic_shots, tracking.players)
     errors = oriented_shooter_errors(synthetic_shots, tracking.players, directions)
     assert classify_residuals(errors, synthetic_shots, HOOP).empty
+
+
+def test_classify_residuals_rejects_missing_three_flag(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    directions = estimate_attacking_directions(synthetic_shots, tracking.players)
+    shots = shifted_shots(synthetic_shots, {"a": [-30.0, 6.0]}, {})
+    errors = oriented_shooter_errors(shots, tracking.players, directions)
+    with pytest.raises(MissingShotAttributeError):
+        classify_residuals(errors, shots.assign(three=pd.Series([None, False, False, False, False], dtype=object)), HOOP)
+    with pytest.raises(MissingShotAttributeError):
+        classify_residuals(errors, shots[shots["id"] != "a"], HOOP)
 
 
 def good_report(**overrides: float | int) -> SyncReport:

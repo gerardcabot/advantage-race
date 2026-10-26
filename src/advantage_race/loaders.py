@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import inspect
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -57,6 +56,7 @@ PLAYER_DTYPES = {
     "teamId": "int32",
 }
 PARQUET_COMPRESSION = "zstd"
+SCHEMA_VERSION = 1
 CACHE_KEY_HEX_CHARS = 16
 HOME = "home"
 AWAY = "away"
@@ -143,28 +143,13 @@ def parse_tracking(path: Path, game_data: dict[str, Any]) -> TrackingData:
     return TrackingData(frames=frames, players=players)
 
 
-def schema_version() -> str:
-    spec = json.dumps(
-        {
-            "frames": FRAME_COLUMNS,
-            "players": PLAYER_COLUMNS,
-            "frame_dtypes": {name: str(dtype) for name, dtype in FRAME_DTYPES.items()},
-            "player_dtypes": {name: str(dtype) for name, dtype in PLAYER_DTYPES.items()},
-            "compression": PARQUET_COMPRESSION,
-            "parser": inspect.getsource(parse_tracking),
-        },
-        sort_keys=True,
-    )
-    return hashlib.sha256(spec.encode()).hexdigest()[:CACHE_KEY_HEX_CHARS]
-
-
 def game_data_identity(game_data: dict[str, Any]) -> str:
     teams = json.dumps(team_ids(game_data), sort_keys=True)
     return hashlib.sha256(teams.encode()).hexdigest()[:CACHE_KEY_HEX_CHARS]
 
 
 def cache_key(oid: str, game_data: dict[str, Any]) -> str:
-    return f"{oid[:CACHE_KEY_HEX_CHARS]}_{schema_version()}_{game_data_identity(game_data)}"
+    return f"{oid[:CACHE_KEY_HEX_CHARS]}_v{SCHEMA_VERSION}_{game_data_identity(game_data)}"
 
 
 def _read_cached(frames_path: Path, players_path: Path) -> TrackingData | None:
@@ -213,7 +198,7 @@ def load_tracking(
     paths.parquet_dir.mkdir(parents=True, exist_ok=True)
     _write_parquet_atomic(tracking.frames, frames_path)
     _write_parquet_atomic(tracking.players, players_path)
-    for stale in paths.parquet_dir.glob("*.parquet"):
+    for stale in paths.parquet_dir.glob("*.parquet*"):
         if stale not in (frames_path, players_path):
-            stale.unlink()
+            stale.unlink(missing_ok=True)
     return _canonical_tracking(tracking, mapping)

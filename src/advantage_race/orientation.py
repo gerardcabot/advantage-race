@@ -30,14 +30,28 @@ class Hoop:
         return np.array([self.x, self.y])
 
 
+LOCATION_COLUMNS = ["loc_x", "loc_y"]
+SHOOTER_POSITION_COLUMNS = ["id", "period", "offTeamId", "playerId", "frameIdx", *LOCATION_COLUMNS, "raw_x", "raw_y", "predError"]
+
+
+class NoLocatedShotsError(ValueError):
+    pass
+
+
 def with_location(shots: pd.DataFrame) -> pd.DataFrame:
+    if shots.empty or "location" not in shots.columns:
+        return shots.iloc[0:0].assign(**{column: pd.Series(dtype=float) for column in LOCATION_COLUMNS})
     located = shots[shots["location"].map(lambda value: isinstance(value, list))]
-    coordinates = pd.DataFrame(located["location"].tolist(), index=located.index, columns=["loc_x", "loc_y"])
+    coordinates = pd.DataFrame(located["location"].tolist(), index=located.index, columns=LOCATION_COLUMNS)
     return located.join(coordinates)
 
 
 def estimate_hoop(shots: pd.DataFrame) -> Hoop:
-    located = with_location(shots).dropna(subset=["distance"])
+    located = with_location(shots)
+    if "distance" in located.columns:
+        located = located.dropna(subset=["distance"])
+    if located.empty or "distance" not in located.columns:
+        raise NoLocatedShotsError("no shot with both location and distance to fit the hoop")
     points = located[["loc_x", "loc_y"]].to_numpy(dtype=float)
     distances = located["distance"].to_numpy(dtype=float)
     start = points.mean(axis=0)
@@ -59,6 +73,8 @@ SHOOTER_FRAME_KEY = ["frameIdx", "playerId"]
 
 def shooter_positions(shots: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
     located = with_location(shots)
+    if located.empty:
+        return pd.DataFrame(columns=SHOOTER_POSITION_COLUMNS)
     keyed = located[["id", "period", "offTeamId", "shooterId", "startFrame", "loc_x", "loc_y"]].rename(
         columns={"startFrame": "frameIdx", "shooterId": "playerId"}
     )
