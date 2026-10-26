@@ -35,11 +35,9 @@ def make_frame(frame_idx: int, period: int, home_xy: list[tuple[float, float]], 
         "gameClockStopped": not live,
         "period": period,
         "shotClock": 24.0 if live else None,
-        "homePlayers": [make_player(pid, *xy) for pid, xy in zip(HOME_PLAYERS, home_xy)],
-        "awayPlayers": [make_player(pid, *xy) for pid, xy in zip(AWAY_PLAYERS, away_xy)],
-        "ball": {"xyz": [home_xy[0][0], home_xy[0][1], 5.0], "speed": 2.0, "isDetected": 0.0, "predError": 1.0}
-        if live
-        else {},
+        "homePlayers": [make_player(pid, *xy) for pid, xy in zip(HOME_PLAYERS, home_xy, strict=False)],
+        "awayPlayers": [make_player(pid, *xy) for pid, xy in zip(AWAY_PLAYERS, away_xy, strict=False)],
+        "ball": {"xyz": [home_xy[0][0], home_xy[0][1], 5.0], "speed": 2.0, "isDetected": 0.0, "predError": 1.0} if live else {},
     }
 
 
@@ -61,8 +59,15 @@ def frames_for_two_periods() -> list[dict[str, object]]:
     return frames
 
 
-def shot_record(shot_id: str, period: int, frame: int, shooter: int, team: int, location: list[float] | None, distance: float | None) -> dict[str, object]:
+ALIAS_TABLE = "player_id,player_name,canonical_player_id,canonical_player_name,acb_player_id\n101,A,101,A,1\n999101,A,101,A,1\n"
+
+
+def shot_record(
+    shot_id: str, period: int, frame: int, shooter: int, team: int, location: list[float] | None, distance: float | None
+) -> dict[str, object]:
     return {
+        "shotType": "jumper",
+        "three": False,
         "id": shot_id,
         "period": period,
         "startFrame": frame,
@@ -71,6 +76,15 @@ def shot_record(shot_id: str, period: int, frame: int, shooter: int, team: int, 
         "location": location,
         "distance": distance,
     }
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--run-integration",
+        action="store_true",
+        default=False,
+        help="fail instead of skipping when the verified SkillCorner data is missing from the cache",
+    )
 
 
 @pytest.fixture
@@ -96,6 +110,11 @@ def write_jsonl_gz(path: Path, frames: list[dict[str, object]]) -> None:
     with gzip.open(path, "wt") as handle:
         for frame in frames:
             handle.write(json.dumps(frame) + "\n")
+
+
+def write_aliases(cache_dir: Path, text: str = ALIAS_TABLE) -> None:
+    (cache_dir / "raw").mkdir(parents=True, exist_ok=True)
+    (cache_dir / "raw" / "player_id_aliases.csv").write_text(text)
 
 
 def pointer_text(content: bytes) -> str:

@@ -4,12 +4,15 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from advantage_race.loaders import parse_tracking
 from advantage_race.orientation import (
     SOURCE_OPPONENT,
     SOURCE_SHOTS,
     SOURCE_UNRESOLVED,
+    DuplicateShooterFrameError,
+    MissingDirectionError,
     agreement_with_possessions,
     estimate_attacking_directions,
     estimate_hoop,
@@ -28,9 +31,9 @@ def tracking_from(tmp_path: Path, frames: list[dict[str, object]]):
 def test_directions_follow_shots_per_period_and_team(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
     tracking = tracking_from(tmp_path, synthetic_frames)
     directions = estimate_attacking_directions(synthetic_shots, tracking.players).set_index(["period", "teamId"])
-    assert directions.loc[(1, HOME_TEAM), "flip"] == False  # noqa: E712
-    assert directions.loc[(2, HOME_TEAM), "flip"] == True  # noqa: E712
-    assert directions.loc[(1, AWAY_TEAM), "flip"] == True  # noqa: E712
+    assert not directions.loc[(1, HOME_TEAM), "flip"]
+    assert directions.loc[(2, HOME_TEAM), "flip"]
+    assert directions.loc[(1, AWAY_TEAM), "flip"]
     assert directions.loc[(1, HOME_TEAM), "source"] == SOURCE_SHOTS
     assert directions.loc[(1, HOME_TEAM), "agreement"] == 1.0
 
@@ -39,7 +42,7 @@ def test_opponent_fallback_when_team_has_no_located_shots(tmp_path: Path, synthe
     tracking = tracking_from(tmp_path, synthetic_frames)
     directions = estimate_attacking_directions(synthetic_shots, tracking.players).set_index(["period", "teamId"])
     assert directions.loc[(2, AWAY_TEAM), "source"] == SOURCE_OPPONENT
-    assert directions.loc[(2, AWAY_TEAM), "flip"] == False  # noqa: E712
+    assert not directions.loc[(2, AWAY_TEAM), "flip"]
 
 
 def test_unresolved_when_no_shots_in_period(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
@@ -94,18 +97,14 @@ def test_estimate_hoop_recovers_known_hoop() -> None:
     rng = np.random.default_rng(0)
     points = rng.uniform([-47, -20], [0, 20], size=(200, 2))
     distances = np.hypot(*(points - hoop_true).T)
-    shots = pd.DataFrame(
-        {"location": [list(point) for point in points], "distance": distances}
-    )
+    shots = pd.DataFrame({"location": [list(point) for point in points], "distance": distances})
     hoop = estimate_hoop(shots)
     assert abs(hoop.x - hoop_true[0]) < 1e-6 and abs(hoop.y - hoop_true[1]) < 1e-6
     assert hoop.n_shots == 200
 
 
 def test_agreement_with_possession_left_hoop_flag() -> None:
-    directions = pd.DataFrame(
-        {"period": [1, 1], "teamId": [HOME_TEAM, AWAY_TEAM], "flip": [False, True]}
-    )
+    directions = pd.DataFrame({"period": [1, 1], "teamId": [HOME_TEAM, AWAY_TEAM], "flip": [False, True]})
     possessions = pd.DataFrame(
         {
             "period": [1, 1, 1],
@@ -115,3 +114,33 @@ def test_agreement_with_possession_left_hoop_flag() -> None:
     )
     assert agreement_with_possessions(directions, possessions) == 1.0
     assert agreement_with_possessions(directions.assign(flip=[True, False]), possessions) == 0.0
+
+
+def test_to_offense_frame_raises_for_missing_period(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    directions = estimate_attacking_directions(synthetic_shots, tracking.players)
+    only_period_one = directions[directions["period"] == 1]
+    with pytest.raises(MissingDirectionError, match="periods \\[2\\]"):
+        to_offense_frame(tracking.players, only_period_one, HOME_TEAM)
+
+
+def test_to_offense_frame_raises_for_unknown_team(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    directions = estimate_attacking_directions(synthetic_shots, tracking.players)
+    with pytest.raises(MissingDirectionError):
+        to_offense_frame(tracking.players, directions, 12345)
+
+
+def test_duplicate_shooter_frame_in_shots_raises(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    duplicated = pd.concat([synthetic_shots, synthetic_shots.iloc[[0]].assign(id="a2")], ignore_index=True)
+    with pytest.raises(DuplicateShooterFrameError, match="a2"):
+        estimate_attacking_directions(duplicated, tracking.players)
+
+
+def test_duplicate_tracking_rows_for_shooter_frame_raise(tmp_path: Path, synthetic_frames, synthetic_shots) -> None:
+    tracking = tracking_from(tmp_path, synthetic_frames)
+    row = tracking.players[(tracking.players["frameIdx"] == 10) & (tracking.players["playerId"] == 101)]
+    duplicated = pd.concat([tracking.players, row], ignore_index=True)
+    with pytest.raises(DuplicateShooterFrameError, match="10, 101"):
+        estimate_attacking_directions(synthetic_shots, duplicated)

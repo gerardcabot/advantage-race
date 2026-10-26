@@ -11,6 +11,14 @@ SOURCE_OPPONENT = "opponent"
 SOURCE_UNRESOLVED = "unresolved"
 
 
+class DuplicateShooterFrameError(ValueError):
+    pass
+
+
+class MissingDirectionError(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class Hoop:
     x: float
@@ -24,9 +32,7 @@ class Hoop:
 
 def with_location(shots: pd.DataFrame) -> pd.DataFrame:
     located = shots[shots["location"].map(lambda value: isinstance(value, list))]
-    coordinates = pd.DataFrame(
-        located["location"].tolist(), index=located.index, columns=["loc_x", "loc_y"]
-    )
+    coordinates = pd.DataFrame(located["location"].tolist(), index=located.index, columns=["loc_x", "loc_y"])
     return located.join(coordinates)
 
 
@@ -48,15 +54,24 @@ def estimate_hoop(shots: pd.DataFrame) -> Hoop:
     )
 
 
+SHOOTER_FRAME_KEY = ["frameIdx", "playerId"]
+
+
 def shooter_positions(shots: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
     located = with_location(shots)
     keyed = located[["id", "period", "offTeamId", "shooterId", "startFrame", "loc_x", "loc_y"]].rename(
         columns={"startFrame": "frameIdx", "shooterId": "playerId"}
     )
-    tracked = players[["frameIdx", "playerId", "x", "y", "predError"]].rename(
-        columns={"x": "raw_x", "y": "raw_y"}
-    )
-    return keyed.merge(tracked, on=["frameIdx", "playerId"], how="inner", validate="one_to_one")
+    repeated_shots = keyed[keyed.duplicated(SHOOTER_FRAME_KEY, keep=False)]
+    if not repeated_shots.empty:
+        raise DuplicateShooterFrameError(f"several located shots share a (frame, shooter): ids {sorted(repeated_shots['id'])}")
+    tracked = players[["frameIdx", "playerId", "x", "y", "predError"]].rename(columns={"x": "raw_x", "y": "raw_y"})
+    candidates = tracked.merge(keyed[SHOOTER_FRAME_KEY], on=SHOOTER_FRAME_KEY, how="inner")
+    repeated_tracking = candidates[candidates.duplicated(SHOOTER_FRAME_KEY, keep=False)]
+    if not repeated_tracking.empty:
+        pairs = sorted(set(map(tuple, repeated_tracking[SHOOTER_FRAME_KEY].to_numpy().tolist())))
+        raise DuplicateShooterFrameError(f"tracking has several rows for (frame, player) pairs {pairs}")
+    return keyed.merge(candidates, on=SHOOTER_FRAME_KEY, how="inner", validate="one_to_one")
 
 
 def _vote_margins(positions: pd.DataFrame) -> pd.Series:
@@ -85,9 +100,7 @@ def estimate_attacking_directions(shots: pd.DataFrame, players: pd.DataFrame) ->
                 "source": SOURCE_SHOTS,
             }
         )
-    directions = pd.DataFrame(
-        rows, columns=["period", "teamId", "flip", "n_shots", "agreement", "source"]
-    )
+    directions = pd.DataFrame(rows, columns=["period", "teamId", "flip", "n_shots", "agreement", "source"])
     return _fill_from_opponent(directions, players)
 
 
@@ -134,9 +147,7 @@ def possession_hoop_directions(possessions: pd.DataFrame) -> pd.DataFrame:
 
 def agreement_with_possessions(directions: pd.DataFrame, possessions: pd.DataFrame) -> float:
     documented = possession_hoop_directions(possessions)
-    merged = directions.dropna(subset=["flip"]).merge(
-        documented, on=["period", "teamId"], suffixes=("", "_possessions")
-    )
+    merged = directions.dropna(subset=["flip"]).merge(documented, on=["period", "teamId"], suffixes=("", "_possessions"))
     if merged.empty:
         return float("nan")
     return float((merged["flip"].astype(bool) == merged["flip_possessions"]).mean())
@@ -150,10 +161,10 @@ def to_offense_frame(
     y_column: str = "y",
 ) -> pd.DataFrame:
     team = directions[directions["teamId"] == team_id]
-    sign_by_period = {
-        int(row.period): (np.nan if pd.isna(row.flip) else (-1.0 if row.flip else 1.0))
-        for row in team.itertuples()
-    }
+    sign_by_period = {int(row.period): (np.nan if pd.isna(row.flip) else (-1.0 if row.flip else 1.0)) for row in team.itertuples()}
+    missing = sorted(set(table["period"].unique().tolist()) - set(sign_by_period))
+    if missing:
+        raise MissingDirectionError(f"no direction for team {team_id} in periods {missing}")
     sign = table["period"].map(sign_by_period).astype(float)
     oriented = table.copy()
     oriented[x_column] = table[x_column] * sign

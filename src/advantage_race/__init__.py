@@ -4,6 +4,7 @@ from advantage_race.acquisition import (
     acquire_games,
     parse_lfs_pointer,
 )
+from advantage_race.aliases import canonical_id, load_player_aliases
 from advantage_race.loaders import (
     TrackingData,
     load_events,
@@ -25,10 +26,12 @@ __all__ = [
     "SyncReport",
     "TrackingData",
     "acquire_games",
+    "canonical_id",
     "estimate_attacking_directions",
     "estimate_hoop",
     "load_events",
     "load_game_data",
+    "load_player_aliases",
     "load_tracking",
     "parse_lfs_pointer",
     "sync_report",

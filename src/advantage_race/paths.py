@@ -32,8 +32,16 @@ class GamePaths:
         return self.raw_dir / f"{self.game_id}_tracking_data.lfs_pointer"
 
     @property
+    def tracking_verified(self) -> Path:
+        return self.raw_dir / f"{self.game_id}_tracking_data.verified.json"
+
+    @property
+    def aliases(self) -> Path:
+        return self.cache_dir / "raw" / "player_id_aliases.csv"
+
+    @property
     def parquet_dir(self) -> Path:
         return self.cache_dir / "parquet" / str(self.game_id)
 
-    def parquet(self, table: str, oid: str) -> Path:
-        return self.parquet_dir / f"{table}_{oid[:16]}.parquet"
+    def parquet(self, table: str, key: str) -> Path:
+        return self.parquet_dir / f"{table}_{key}.parquet"
