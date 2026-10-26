@@ -55,3 +55,13 @@ class GamePaths:
 
     def smoothed_meta(self, key: str) -> Path:
         return self.smoothed_dir / f"meta_{key}.json"
+
+    @property
+    def episodes_dir(self) -> Path:
+        return self.parquet_dir / "episodes"
+
+    def episodes(self, table: str, key: str) -> Path:
+        return self.episodes_dir / f"{table}_{key}.parquet"
+
+    def episodes_meta(self, key: str) -> Path:
+        return self.episodes_dir / f"meta_{key}.json"

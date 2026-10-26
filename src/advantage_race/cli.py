@@ -13,6 +13,8 @@ from advantage_race.acquisition import (
     list_game_ids,
 )
 from advantage_race.aliases import load_player_aliases
+from advantage_race.episode_report import format_quality, game_quality
+from advantage_race.episode_store import load_game_episodes
 from advantage_race.loaders import load_events, load_game_data, load_tracking
 from advantage_race.orientation import (
     agreement_with_possessions,
@@ -49,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser = argparse.ArgumentParser(prog="advantage-race")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("fetch", "build", "validate-sync", "smoothing-report"):
+    for name in ("fetch", "build", "validate-sync", "smoothing-report", "episodes"):
         commands.add_parser(name, parents=[shared])
     return parser
 
@@ -69,6 +71,7 @@ def run(arguments: argparse.Namespace) -> int:
         return 0
     failed = False
     reports: list[GameReport] = []
+    quality: list[dict[str, object]] = []
     aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
     for game_id, paths in acquired.items():
         game_data = load_game_data(paths, aliases)
@@ -82,6 +85,9 @@ def run(arguments: argparse.Namespace) -> int:
             )
             continue
         events = load_events(paths, aliases)
+        if arguments.command == "episodes":
+            quality.append(game_quality(game_id, load_game_episodes(paths, game_data, aliases), events))
+            continue
         if arguments.command == "smoothing-report":
             reports.append(game_report(game_id, tracking, events, load_smoothed_tracking(paths, game_data, aliases)))
             continue
@@ -106,6 +112,8 @@ def run(arguments: argparse.Namespace) -> int:
         failed = failed or bool(failures)
     if reports:
         print(format_report(reports))
+    if quality:
+        print(format_quality(quality))
     return 1 if failed else 0
 
 

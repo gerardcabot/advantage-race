@@ -11,6 +11,7 @@ uv sync
 uv run advantage-race fetch
 uv run advantage-race build
 uv run advantage-race validate-sync
+uv run advantage-race episodes
 uv run pytest -q
 uv run pytest -q --run-integration
 ```
@@ -32,6 +33,17 @@ smoothed = load_smoothed_tracking(GamePaths(DEFAULT_CACHE_DIR, 114086))
 ```
 
 `smoothed.players` has one row per player-frame with `x, y, vx, vy, speed, accel, sigma, isDetected, predError, glitch` and more. The 25 fps positions are linear interpolations of 10 Hz keyframes; `smoothed.source_rate_hz` is that keyframe rate, detected from the data, and `smoothed.cutoff_hz` (its Nyquist frequency) is the Butterworth cutoff. Units are feet and seconds. `sigma` is the per-axis position standard deviation implied by `predError` (`reading="per_axis"` gives the alternative reading); `detection_transition` marks frames next to an `isDetected` switch and `glitch` marks frames around keyframes with outlying acceleration. Method and evidence: `docs/decisions.md`, D18-D24.
+
+## Catch episodes (step 3)
+
+```python
+from advantage_race import load_game_episodes
+from advantage_race.paths import DEFAULT_CACHE_DIR, GamePaths
+
+result = load_game_episodes(GamePaths(DEFAULT_CACHE_DIR, 114086))
+```
+
+`result.episodes` has one row per frontcourt catch after a completed pass: catch frame (first entry of the ball within Rolland et al.'s 1.6 ft of the receiver) and event stamp; the first decision under three definitions (`risk`: shoot / pass / drive / dribble / other / censored, timed when the ball leaves the hands or the drive starts; `action_risk`, where dribbles, isolations and posts are not terminal; `commit_risk`, with shots timed at the gather), each with `*_decided_before_catch` for decisions at or before the catch, which are outside the hazard risk set; `AT_CATCH_COVARIATES` (openness, assigned defender, pass, preceding actions, clocks, score), `post_*` descriptors that use information after the catch, and value outcomes (`shot_quality`, `shot_made`, chance and possession points from shots and free throws). `result.panel` has one hazard row per episode, 10 Hz keyframe interval and defender; every covariate is computed causally from the delivered keyframes up to the start of the interval (`covariate_frame`; no zero-phase smoothing, velocities are backward keyframe differences) and the `*_event` / `*_at_risk` columns give the outcome. `result.guarding` holds the per-game Franks et al. guarding weights used for `assigned` and `help`. For leave-one-game-out, `fit_episode_parameters([other.samples for other in other_games])` pools the guarding, region and timing-offset samples of other games and `build_game_episodes(context, parameters)` applies them. `uv run advantage-race episodes` builds every game and prints the data-quality table. Method and evidence: `docs/decisions.md`, D25-D37.
 
 ## License
 
