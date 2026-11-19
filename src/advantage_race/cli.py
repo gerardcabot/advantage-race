@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+
+import numpyro
 
 from advantage_race.acquisition import (
     HttpTransport,
@@ -13,8 +16,12 @@ from advantage_race.acquisition import (
     list_game_ids,
 )
 from advantage_race.aliases import load_player_aliases
+from advantage_race.closing_data import CLOSEST, GAP_DEFINITIONS
+from advantage_race.closing_model import SHAPES, SamplerSettings
+from advantage_race.closing_report import ClosingConfig, closing_curve, load_games, results_markdown
 from advantage_race.episode_report import format_quality, game_quality
 from advantage_race.episode_store import load_game_episodes
+from advantage_race.io_utils import write_text_atomic
 from advantage_race.loaders import load_events, load_game_data, load_tracking
 from advantage_race.orientation import (
     agreement_with_possessions,
@@ -31,6 +38,13 @@ from advantage_race.sync import (
     sync_report,
     validation_failures,
 )
+
+DEFAULT_CHAINS = 4
+DEFAULT_WARMUP = 1000
+DEFAULT_DRAWS = 1000
+DEFAULT_TARGET_ACCEPT = 0.95
+DEFAULT_MAX_TARGET_ACCEPT = 0.99
+DEFAULT_MAX_DRAWS = 20000
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,7 +67,41 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("fetch", "build", "validate-sync", "smoothing-report", "episodes"):
         commands.add_parser(name, parents=[shared])
+    closing = commands.add_parser("closing-curve", parents=[shared])
+    closing.add_argument("--gap", choices=GAP_DEFINITIONS, default=CLOSEST)
+    closing.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
+    closing.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
+    closing.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
+    closing.add_argument("--max-draws", type=int, default=DEFAULT_MAX_DRAWS)
+    closing.add_argument("--target-accept", type=float, default=DEFAULT_TARGET_ACCEPT)
+    closing.add_argument("--max-target-accept", type=float, default=DEFAULT_MAX_TARGET_ACCEPT)
+    closing.add_argument("--shapes", nargs="+", choices=SHAPES, default=list(SHAPES))
+    closing.add_argument("--logo-workers", type=int, default=max(1, (os.cpu_count() or 1) // DEFAULT_CHAINS))
+    closing.add_argument("--seed", type=int, default=0)
+    closing.add_argument("--no-logo", action="store_true")
+    closing.add_argument("--no-sensitivity", action="store_true")
+    closing.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
     return parser
+
+
+def closing_config(arguments: argparse.Namespace) -> ClosingConfig:
+    settings = SamplerSettings(
+        arguments.chains,
+        arguments.warmup,
+        arguments.draws,
+        arguments.seed,
+        arguments.target_accept,
+        arguments.max_draws,
+        arguments.max_target_accept,
+    )
+    return ClosingConfig(
+        gap=arguments.gap,
+        settings=settings,
+        shapes=tuple(arguments.shapes),
+        logo_workers=arguments.logo_workers,
+        run_logo=not arguments.no_logo,
+        run_sensitivity=not arguments.no_sensitivity,
+    )
 
 
 def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
@@ -73,6 +121,15 @@ def run(arguments: argparse.Namespace) -> int:
     reports: list[GameReport] = []
     quality: list[dict[str, object]] = []
     aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
+    if arguments.command == "closing-curve":
+        numpyro.set_host_device_count(arguments.chains)
+        games = load_games(arguments.cache_dir, list(acquired), aliases)
+        summary = closing_curve(arguments.cache_dir, games, aliases, closing_config(arguments), lambda message: print(message, flush=True))
+        report = results_markdown(summary)
+        print(report)
+        if arguments.results_file is not None:
+            write_text_atomic(arguments.results_file, report)
+        return 0
     for game_id, paths in acquired.items():
         game_data = load_game_data(paths, aliases)
         tracking = load_tracking(paths, game_data, aliases)

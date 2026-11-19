@@ -17,7 +17,7 @@ from advantage_race.orientation import estimate_attacking_directions, estimate_h
 from advantage_race.paths import GamePaths
 from advantage_race.smoothing import DEFAULT_PRED_ERROR_READING, PredErrorReading, load_smoothed_tracking, smoothed_key
 
-EPISODES_VERSION = 6
+EPISODES_VERSION = 7
 EPISODE_TABLES = ("episodes", "panel", "exclusions")
 
 

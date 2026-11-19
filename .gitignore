@@ -8,3 +8,4 @@ data_cache/
 *.jsonl
 *.jsonl.gz
 dist/
+closing_run.log

@@ -31,6 +31,7 @@ from advantage_race.episodes import (
     fit_episode_parameters,
     handoff_setter_touches,
     knot_positions,
+    preceding_actions,
     receiver_events,
     refine_drive_onset,
     refine_gather,
@@ -452,3 +453,22 @@ def test_backcourt_catch_is_excluded() -> None:
 def test_receiver_id_is_the_panel_subject() -> None:
     result = build_game_episodes(synthetic_context())
     assert (result.panel["receiverId"] == RECEIVER).all()
+
+
+def test_preceding_action_elapsed_time_is_in_seconds_not_frames() -> None:
+    picks = pd.DataFrame({"chanceId": ["c1"], "frame": [100.0], "ballhandlerId": [RECEIVER], "screenerId": [9]})
+    empty = pd.DataFrame()
+    events = {"picks": picks, "handoffs": empty, "off_ball_screens": empty, "drives": empty}
+    features = preceding_actions(events, "c1", 150.0, RECEIVER, "t1", FRAME_RATE)
+    assert features["picks_seconds_before"] == 50.0 / FRAME_RATE
+    assert features["picks_receiver_involved"]
+    assert np.isnan(features["drives_seconds_before"])
+
+
+def test_panel_marks_a_stopped_game_clock_at_each_interval_start() -> None:
+    context = synthetic_context()
+    stop = SHOT_FRAME - 5
+    frames = context.frames.assign(gameClockStopped=context.frames["frameIdx"] >= stop)
+    panel = build_game_episodes(replace(context, frames=frames)).panel
+    assert (panel["game_clock_stopped"] == (panel["covariate_frame"] >= stop)).all()
+    assert panel["game_clock_stopped"].any() and not panel["game_clock_stopped"].all()

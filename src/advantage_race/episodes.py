@@ -764,7 +764,7 @@ def _last_complete_row(knot_table: pd.DataFrame) -> int:
 
 
 def preceding_actions(
-    events: dict[str, pd.DataFrame], chance_id: str, catch_frame: float, receiver_id: int, touch_id: str
+    events: dict[str, pd.DataFrame], chance_id: str, catch_frame: float, receiver_id: int, touch_id: str, frame_rate: float
 ) -> dict[str, object]:
     features: dict[str, object] = {}
     for family, (frame_column, roles) in PRECEDING_FAMILIES.items():
@@ -780,7 +780,7 @@ def preceding_actions(
             features[f"{family}_receiver_involved"] = False
             continue
         latest = before.sort_values(frame_column).iloc[-1]
-        features[f"{family}_seconds_before"] = float(catch_frame - latest[frame_column])
+        features[f"{family}_seconds_before"] = float(catch_frame - latest[frame_column]) / frame_rate
         features[f"{family}_receiver_involved"] = any(latest.get(role) == receiver_id for role in roles)
     return features
 
@@ -1028,6 +1028,7 @@ def _assemble(
         last_knot = int(knot_table["knot"].iloc[last_good])
         last_frame = float(selected[last_knot])
         panel = panel[panel["knot"] <= last_knot].copy()
+        panel["game_clock_stopped"] = frame_table.loc[panel["covariate_frame"].to_numpy(), "gameClockStopped"].to_numpy(dtype=bool)
         resolutions = {name: _resolve(firsts[name], ends[name], last_frame, catch_frame, row.outcomes) for name in firsts}
         for definition in DEFINITIONS:
             resolution = resolutions[definition.name]
@@ -1080,7 +1081,7 @@ def _assemble(
                 **_decision_columns(by_type, row.id),
                 **_catch_geometry(catch_state, tracks, row),
                 **_pass_geometry(context, tracks, row, frame_table, catch_state, sign),
-                **preceding_actions(events, row.chanceId, catch_frame, int(row.playerId), row.id),
+                **preceding_actions(events, row.chanceId, catch_frame, int(row.playerId), row.id, context.frame_rate),
                 "passer_drove": bool(drives["touchId"].eq(row.passer_touchId).any()) if not drives.empty else False,
                 **_clocks(row, frame_table, catch_frame),
                 "offense_score": offense_score,

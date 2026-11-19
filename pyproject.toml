@@ -9,7 +9,10 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "arviz>=0.23.4",
+    "jax>=0.10.2",
     "numpy>=1.26",
+    "numpyro>=0.22.0",
     "pandas>=2.2",
     "pyarrow>=15",
     "scipy>=1.11",

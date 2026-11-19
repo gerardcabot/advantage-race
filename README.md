@@ -12,6 +12,7 @@ uv run advantage-race fetch
 uv run advantage-race build
 uv run advantage-race validate-sync
 uv run advantage-race episodes
+uv run advantage-race closing-curve
 uv run pytest -q
 uv run pytest -q --run-integration
 ```
@@ -44,6 +45,17 @@ result = load_game_episodes(GamePaths(DEFAULT_CACHE_DIR, 114086))
 ```
 
 `result.episodes` has one row per frontcourt catch after a completed pass: catch frame (first entry of the ball within Rolland et al.'s 1.6 ft of the receiver) and event stamp; the first decision under three definitions (`risk`: shoot / pass / drive / dribble / other / censored, timed when the ball leaves the hands or the drive starts; `action_risk`, where dribbles, isolations and posts are not terminal; `commit_risk`, with shots timed at the gather), each with `*_decided_before_catch` for decisions at or before the catch, which are outside the hazard risk set; `AT_CATCH_COVARIATES` (openness, assigned defender, pass, preceding actions, clocks, score), `post_*` descriptors that use information after the catch, and value outcomes (`shot_quality`, `shot_made`, chance and possession points from shots and free throws). `result.panel` has one hazard row per episode, 10 Hz keyframe interval and defender; every covariate is computed causally from the delivered keyframes up to the start of the interval (`covariate_frame`; no zero-phase smoothing, velocities are backward keyframe differences) and the `*_event` / `*_at_risk` columns give the outcome. `result.guarding` holds the per-game Franks et al. guarding weights used for `assigned` and `help`. For leave-one-game-out, `fit_episode_parameters([other.samples for other in other_games])` pools the guarding, region and timing-offset samples of other games and `build_game_episodes(context, parameters)` applies them. `uv run advantage-race episodes` builds every game and prints the data-quality table. Method and evidence: `docs/decisions.md`, D25-D37.
+
+## Closing curve (step 4)
+
+```python
+from advantage_race.closing_model import ModelSpec, SamplerSettings, fit_closing_model
+from advantage_race.closing_report import concatenate, load_games, prepare
+```
+
+`prepare(episodes, panel, gap)` turns the step 3 panel into one trajectory per at-risk catch: the gap to the closest defender (`gap="closest"`; `assigned_at_catch` and `franks` are sensitivity variants) at each 10 Hz keyframe from the catch to the first decision, its per-observation sigma (D22) and the decision indicator; a catch is censored when the game clock stops after having run (dead ball). `fit_closing_model` fits, with NumPyro NUTS, a joint model: a per-catch approach curve (`shape`: exponential; second order with the catch's own initial closing velocity, critically damped or with an estimated damping ratio; Weibull; or a flexible keyframe-grid shape) with partial pooling by zone, preceding action and game plus at-catch covariates (`structure="full"`, or the `"reduced"` variant without group effects on the closing speed and the initial velocity), a Brownian deviation anchored at the catch, measurement error, and a discrete-time decision hazard on the filtered current gap (shared parameters), so that decisions taken earlier on catches that close faster do not bias the curve. Every fit follows one convergence protocol: divergent runs restart at a higher target acceptance, otherwise the same four chains are extended and all their draws pooled until R-hat < 1.01 and bulk/tail ESS > 400 or the draw budget is spent, and every check is recorded with the seed.
+
+`uv run advantage-race closing-curve --results-file docs/closing_results.md` runs the whole step in one command: every family on all games and per held-out game, the family with the best leave-one-game-out log score among fully converged ones, the full or reduced specification by the rule of D44, then the missing-at-random and alternative-gap sensitivity fits; it prints and writes the generated results report (`docs/closing_results.md`: estimates with posterior intervals, court map, effects of zone and preceding action, posterior predictive checks, the step 4 gate and the convergence record of every fit). Every finished fit is cached under `.cache/advantage_race/closing/` (JSON checkpoint plus posterior draws in `closing/draws/*.npz`, read back with `read_posterior_draws`), keyed by the code digest, data and sampler settings only, so rerunning with other workers or stages reuses them. `--shapes`, `--no-logo` and `--no-sensitivity` restrict the run. Method and decisions: `docs/decisions.md`, D38-D52.
 
 ## License
 
