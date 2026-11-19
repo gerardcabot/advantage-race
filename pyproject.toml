@@ -31,7 +31,10 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["-ra"]
-markers = ["integration: needs the real SkillCorner data in the cache"]
+markers = [
+    "integration: needs the real SkillCorner data in the cache",
+    "heavy: long synthetic simulation or sampling test, run only with --run-integration",
+]
 
 [tool.ruff]
 line-length = 140

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -29,6 +30,9 @@ from advantage_race.orientation import (
     estimate_hoop,
 )
 from advantage_race.paths import DEFAULT_CACHE_DIR
+from advantage_race.race_data import THRESHOLDS_FT
+from advantage_race.race_markdown import results_markdown as race_results_markdown
+from advantage_race.race_report import MAP_THREADS, NUTS_CORES_PER_FIT, STAGES, RaceConfig, load_race_data, race
 from advantage_race.smoothing import load_smoothed_tracking
 from advantage_race.smoothing_report import GameReport, format_report, game_report
 from advantage_race.sync import (
@@ -81,6 +85,28 @@ def build_parser() -> argparse.ArgumentParser:
     closing.add_argument("--no-logo", action="store_true")
     closing.add_argument("--no-sensitivity", action="store_true")
     closing.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
+    racing = commands.add_parser("race", parents=[shared])
+    racing.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
+    racing.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
+    racing.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
+    racing.add_argument("--max-draws", type=int, default=DEFAULT_MAX_DRAWS)
+    racing.add_argument("--target-accept", type=float, default=DEFAULT_TARGET_ACCEPT)
+    racing.add_argument("--max-target-accept", type=float, default=DEFAULT_MAX_TARGET_ACCEPT)
+    racing.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 1) // NUTS_CORES_PER_FIT), help="NUTS fits in parallel")
+    racing.add_argument("--map-workers", type=int, default=max(1, (os.cpu_count() or 1) // MAP_THREADS), help="MAP processes in parallel")
+    racing.add_argument("--seed", type=int, default=0)
+    racing.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES))
+    racing.add_argument(
+        "--thresholds",
+        type=float,
+        nargs="+",
+        default=list(THRESHOLDS_FT),
+        help="G* grid in feet for the first-event analysis; default: the three sourced definitions (design §4.3)",
+    )
+    racing.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
+    racing.add_argument(
+        "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
+    )
     return parser
 
 
@@ -104,6 +130,33 @@ def closing_config(arguments: argparse.Namespace) -> ClosingConfig:
     )
 
 
+def race_config(arguments: argparse.Namespace) -> RaceConfig:
+    settings = SamplerSettings(
+        arguments.chains,
+        arguments.warmup,
+        arguments.draws,
+        arguments.seed,
+        arguments.target_accept,
+        arguments.max_draws,
+        arguments.max_target_accept,
+    )
+    return RaceConfig(
+        settings=settings,
+        workers=arguments.workers,
+        map_workers=arguments.map_workers,
+        stages=tuple(arguments.stages),
+        thresholds=tuple(arguments.thresholds),
+    )
+
+
+def render_race_summary(source: Path, results_file: Path | None) -> int:
+    report = race_results_markdown(json.loads(source.read_text()))
+    print(report)
+    if results_file is not None:
+        write_text_atomic(results_file, report)
+    return 0
+
+
 def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
     if (arguments.max_attempts is None) != (arguments.backoff is None):
         raise SystemExit("--max-attempts and --backoff must be given together")
@@ -112,6 +165,8 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
 
 
 def run(arguments: argparse.Namespace) -> int:
+    if arguments.command == "race" and arguments.from_summary is not None:
+        return render_race_summary(arguments.from_summary, arguments.results_file)
     transport = HttpTransport(network_policy(arguments))
     game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
     acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
@@ -126,6 +181,16 @@ def run(arguments: argparse.Namespace) -> int:
         games = load_games(arguments.cache_dir, list(acquired), aliases)
         summary = closing_curve(arguments.cache_dir, games, aliases, closing_config(arguments), lambda message: print(message, flush=True))
         report = results_markdown(summary)
+        print(report)
+        if arguments.results_file is not None:
+            write_text_atomic(arguments.results_file, report)
+        return 0
+    if arguments.command == "race":
+        numpyro.set_host_device_count(arguments.chains)
+        games = load_games(arguments.cache_dir, list(acquired), aliases)
+        data = load_race_data(arguments.cache_dir, games, aliases)
+        summary = race(arguments.cache_dir, data, race_config(arguments), lambda message: print(message, flush=True))
+        report = race_results_markdown(summary)
         print(report)
         if arguments.results_file is not None:
             write_text_atomic(arguments.results_file, report)
