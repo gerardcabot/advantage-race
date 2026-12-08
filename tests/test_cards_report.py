@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,22 +17,20 @@ from advantage_race.race_simulation import calibration_threshold
 from tests import race_tasks
 from tests.cards_fixtures import write_step6, write_step7
 
-CALLS: list[int] = []
-
 
 def counted(spec: int) -> dict[str, Any]:
-    CALLS.append(spec)
     return {"value": spec * 2, "nan": float("nan")}
 
 
 def test_runner_checkpoints_each_task_and_reuses_it(tmp_path: Path) -> None:
-    CALLS.clear()
-    runner = cards_report.Runner(tmp_path, 1, lambda _: None)
+    lines: list[str] = []
+    runner = cards_report.Runner(tmp_path, 1, lines.append)
     first = runner.run({"fit:a": (counted, 3), "fit:b": (counted, 4)})
     assert first["fit:a"]["value"] == 6
     assert first["fit:a"]["nan"] is None
     again = runner.run({"fit:a": (counted, 3), "fit:b": (counted, 5)})
-    assert CALLS == [3, 4, 5]
+    assert [line for line in lines if line.startswith("tasks:")] == ["tasks: 0 cached, 2 to run", "tasks: 1 cached, 1 to run"]
+    assert sorted(line for line in lines if line.endswith(" done")) == ["fit:a done", "fit:b done", "fit:b done"]
     assert again["fit:b"]["value"] == 10
     assert len(list(tmp_path.glob("fit_a_*.json"))) == 1
 
@@ -292,3 +291,11 @@ def test_every_cards_worker_hashes_strings_the_same_whatever_the_parent_hash_see
         runner = cards_report.Runner(tmp_path / seed, 2, lambda _: None)
         hashes.append(runner.run({"hash": (race_tasks.string_hash, "advantage race")})["hash"]["hash"])
     assert hashes[0] == hashes[1]
+
+
+def test_a_single_cards_worker_runs_its_tasks_outside_the_parent_process_with_the_pool_hash_seed(tmp_path: Path) -> None:
+    task = {"hash": (race_tasks.string_hash, "advantage race")}
+    single = cards_report.Runner(tmp_path / "single", 1, lambda _: None).run(task)["hash"]["hash"]
+    assert single == cards_report.Runner(tmp_path / "pool", 2, lambda _: None).run(task)["hash"]["hash"]
+    process = cards_report.Runner(tmp_path / "pid", 1, lambda _: None).run({"process": (race_tasks.process, "advantage race")})
+    assert process["process"]["pid"] != os.getpid()

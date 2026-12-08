@@ -347,12 +347,11 @@ class Runner:
             else:
                 todo[key] = (function, spec, path)
         self.log(f"tasks: {len(results)} cached, {len(todo)} to run")
-        if self.workers <= 1:
-            for key, (function, spec, path) in todo.items():
-                results[key] = self.store(key, function(spec), path)
-            return {key: results[key] for key in tasks}
         context = multiprocessing.get_context("spawn")
-        with fixed_hash_seed(WORKER_HASH_SEED), ProcessPoolExecutor(self.workers, mp_context=context, max_tasks_per_child=1) as pool:
+        with (
+            fixed_hash_seed(WORKER_HASH_SEED),
+            ProcessPoolExecutor(max(self.workers, 1), mp_context=context, max_tasks_per_child=1) as pool,
+        ):
             futures: dict[Future[dict[str, Any]], str] = {pool.submit(function, spec): key for key, (function, spec, _) in todo.items()}
             for future in as_completed(futures):
                 key = futures[future]

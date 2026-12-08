@@ -241,10 +241,6 @@ def interval(values: np.ndarray) -> dict[str, float]:
     return {"mean": float(np.mean(values)), "median": float(np.median(values)), "low": float(low), "high": float(high)}
 
 
-def binomial_shrinkage_at(alpha: np.ndarray, tau2: float, n: np.ndarray) -> np.ndarray:
-    return binomial_shrinkage(alpha, np.full(len(alpha), np.sqrt(max(tau2, 0.0))), n)
-
-
 def diagnostics_summary(diagnostics: Diagnostics) -> dict[str, Any]:
     return {
         "passed": bool(diagnostics.passed),
