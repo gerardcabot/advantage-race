@@ -17,6 +17,7 @@ from advantage_race.acquisition import (
     list_game_ids,
 )
 from advantage_race.aliases import load_player_aliases
+from advantage_race.cards_cli import add_cards_parser, run_cards, sampler_defaults
 from advantage_race.closing_data import CLOSEST, GAP_DEFINITIONS
 from advantage_race.closing_model import SHAPES, SamplerSettings
 from advantage_race.closing_report import ClosingConfig, closing_curve, load_games, results_markdown
@@ -29,7 +30,7 @@ from advantage_race.orientation import (
     estimate_attacking_directions,
     estimate_hoop,
 )
-from advantage_race.paths import DEFAULT_CACHE_DIR
+from advantage_race.paths import DEFAULT_CACHE_DIR, GamePaths
 from advantage_race.race_data import THRESHOLDS_FT
 from advantage_race.race_markdown import results_markdown as race_results_markdown
 from advantage_race.race_report import MAP_THREADS, NUTS_CORES_PER_FIT, STAGES, RaceConfig, load_race_data, race
@@ -107,6 +108,13 @@ def build_parser() -> argparse.ArgumentParser:
     racing.add_argument(
         "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
     )
+    add_cards_parser(
+        commands,
+        shared,
+        sampler_defaults(
+            DEFAULT_CHAINS, DEFAULT_WARMUP, DEFAULT_DRAWS, DEFAULT_MAX_DRAWS, DEFAULT_TARGET_ACCEPT, DEFAULT_MAX_TARGET_ACCEPT
+        ),
+    )
     return parser
 
 
@@ -164,9 +172,18 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
     return NetworkPolicy(arguments.timeout, retry)
 
 
+def acquired_with_aliases(arguments: argparse.Namespace) -> tuple[dict[int, GamePaths], dict[int, int]]:
+    transport = HttpTransport(network_policy(arguments))
+    game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
+    acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
+    return acquired, load_player_aliases(next(iter(acquired.values())))
+
+
 def run(arguments: argparse.Namespace) -> int:
     if arguments.command == "race" and arguments.from_summary is not None:
         return render_race_summary(arguments.from_summary, arguments.results_file)
+    if arguments.command == "cards":
+        return run_cards(arguments, lambda: acquired_with_aliases(arguments))
     transport = HttpTransport(network_policy(arguments))
     game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
     acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
