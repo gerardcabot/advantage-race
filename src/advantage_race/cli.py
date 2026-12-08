@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpyro
+import pandas as pd
 
 from advantage_race.acquisition import (
     HttpTransport,
@@ -24,6 +25,21 @@ from advantage_race.closing_report import ClosingConfig, closing_curve, concaten
 from advantage_race.episode_report import format_quality, game_quality
 from advantage_race.episode_store import load_game_episodes
 from advantage_race.figures import make_figures
+from advantage_race.hesitation_data import build_hesitation_data, drive_closeout, synthetic_hesitation_data
+from advantage_race.hesitation_report import (
+    BOOTSTRAP_RESAMPLES as HESITATION_RESAMPLES,
+)
+from advantage_race.hesitation_report import (
+    SIMULATION_SEEDS as HESITATION_SEEDS,
+)
+from advantage_race.hesitation_report import (
+    SYNTHETIC_MARK as HESITATION_SYNTHETIC_MARK,
+)
+from advantage_race.hesitation_report import (
+    WEBB_DRAWS,
+    HesitationConfig,
+    hesitation,
+)
 from advantage_race.io_utils import write_text_atomic
 from advantage_race.loaders import load_events, load_game_data, load_tracking
 from advantage_race.orientation import (
@@ -74,6 +90,7 @@ DEFAULT_MAX_TARGET_ACCEPT = 0.99
 DEFAULT_MAX_DRAWS = 20000
 DEFAULT_SEED = 0
 DEFAULT_FIGURES_DIR = Path("docs/figures")
+DEFAULT_HESITATION_WORKERS = 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -180,6 +197,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--race-summary", type=Path, required=True, help="step 5 run summary (race/race_summary_<key>.json under the cache directory)"
     )
     exporting.add_argument("--output", type=Path, default=None, help="bundle path; default: <cache-dir>/viewer/" + BUNDLE_NAME)
+    hesitating = commands.add_parser("hesitation", parents=[shared])
+    hesitating.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    hesitating.add_argument("--workers", type=int, default=DEFAULT_HESITATION_WORKERS, help="simulation processes in parallel")
+    preregistered = "any value other than the default marks the run as not pre-registered"
+    hesitating.add_argument("--simulation-seeds", type=int, default=HESITATION_SEEDS, help=preregistered)
+    hesitating.add_argument("--bootstrap-resamples", type=int, default=HESITATION_RESAMPLES, help=preregistered)
+    hesitating.add_argument("--webb-draws", type=int, default=WEBB_DRAWS, help=preregistered)
+    hesitating.add_argument(
+        "--synthetic",
+        type=int,
+        default=None,
+        metavar="SEED",
+        help="run on a synthetic data set built from this seed (no real data is read)",
+    )
+    hesitating.add_argument(
+        "--value-outputs",
+        type=Path,
+        default=None,
+        help="directory of the step 6 JSON outputs; default: <cache-dir>/value/outputs, skipped with a note when it does not exist",
+    )
+    hesitating.add_argument(
+        "--closing-draws", type=Path, default=None, help="step 4 posterior draws file (D50 format) for E4's immortal-cohort variant"
+    )
+    hesitating.add_argument(
+        "--outputs-dir",
+        type=Path,
+        default=None,
+        help="default: <cache-dir>/hesitation/outputs (outputs_synthetic-<seed> with --synthetic)",
+    )
     return parser
 
 
@@ -313,6 +359,52 @@ def run_value(arguments: argparse.Namespace) -> int:
     return finish_value(summary, arguments)
 
 
+def refuse_to_replace_real_hesitation(directory: Path) -> None:
+    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+        if not json.loads(path.read_text()).get("synthetic"):
+            raise SystemExit(f"{directory} holds outputs of a real run; a synthetic run does not replace them")
+
+
+def load_drive_events(cache_dir: Path, game_ids: Sequence[int], aliases: dict[int, int]) -> pd.DataFrame:
+    tables = [load_events(GamePaths(cache_dir, game_id), aliases)["drives"].assign(gameId=game_id) for game_id in game_ids]
+    return pd.concat(tables, ignore_index=True)
+
+
+def run_hesitation(arguments: argparse.Namespace) -> int:
+    synthetic = arguments.synthetic
+    folder = f"outputs_synthetic-{synthetic}" if synthetic is not None else "outputs"
+    directory = arguments.outputs_dir or arguments.cache_dir / "hesitation" / folder
+    if synthetic is not None:
+        refuse_to_replace_real_hesitation(directory)
+        data = synthetic_hesitation_data(synthetic)
+    else:
+        transport = HttpTransport(network_policy(arguments))
+        game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
+        acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
+        aliases = load_player_aliases(next(iter(acquired.values())))
+        episodes, panel = concatenate(load_games(arguments.cache_dir, list(acquired), aliases))
+        closeout = drive_closeout(load_drive_events(arguments.cache_dir, list(acquired), aliases), episodes)
+        data = build_hesitation_data(episodes, panel, outcomes=True, closeout=closeout)
+    config = HesitationConfig(
+        seed=arguments.seed,
+        workers=arguments.workers,
+        simulation_seeds=arguments.simulation_seeds,
+        bootstrap_resamples=arguments.bootstrap_resamples,
+        webb_draws=arguments.webb_draws,
+        step6_dir=arguments.value_outputs or arguments.cache_dir / "value" / "outputs",
+        step6_required=arguments.value_outputs is not None,
+        closing_draws=arguments.closing_draws,
+    )
+    summary = hesitation(data, config, directory, lambda message: print(message, flush=True))
+    if synthetic is not None:
+        print(HESITATION_SYNTHETIC_MARK)
+    print(f"evidence: {summary['primary']['evidence']}")
+    print(summary["primary"]["sentence"])
+    print(summary["sensitivity_confounding"]["sentence"])
+    print(f"outputs: {directory}")
+    return 1 if summary["status"]["step6"] == "failed" else 0
+
+
 def render_race_summary(source: Path, results_file: Path | None) -> int:
     report = race_results_markdown(json.loads(source.read_text()))
     print(report)
@@ -329,6 +421,8 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
 
 
 def run(arguments: argparse.Namespace) -> int:
+    if arguments.command == "hesitation":
+        return run_hesitation(arguments)
     if arguments.command == "figures":
         return draw_figures(arguments)
     if arguments.command == "race" and arguments.from_summary is not None:
