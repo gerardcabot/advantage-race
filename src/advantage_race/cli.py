@@ -19,7 +19,7 @@ from advantage_race.acquisition import (
 from advantage_race.aliases import load_player_aliases
 from advantage_race.closing_data import CLOSEST, GAP_DEFINITIONS
 from advantage_race.closing_model import SHAPES, SamplerSettings
-from advantage_race.closing_report import ClosingConfig, closing_curve, load_games, results_markdown
+from advantage_race.closing_report import ClosingConfig, closing_curve, concatenate, load_games, results_markdown
 from advantage_race.episode_report import format_quality, game_quality
 from advantage_race.episode_store import load_game_episodes
 from advantage_race.io_utils import write_text_atomic
@@ -42,6 +42,25 @@ from advantage_race.sync import (
     sync_report,
     validation_failures,
 )
+from advantage_race.value_data import acquire_aggregates, build_value_data, load_contexts
+from advantage_race.value_drive import MAP_REFIT_RESAMPLES
+from advantage_race.value_label import BLOCK_IMPUTATIONS
+from advantage_race.value_markdown import SYNTHETIC_MARK
+from advantage_race.value_markdown import results_markdown as value_results_markdown
+from advantage_race.value_outputs import outputs as value_outputs
+from advantage_race.value_outputs import violations, write_outputs
+from advantage_race.value_report import (
+    BIAS_REPLICATES,
+    BOOTSTRAP_RESAMPLES,
+    COVERAGE_RESAMPLES,
+    NUTS_SEEDS,
+    SIMULATION_SEEDS,
+    ValueConfig,
+    value,
+)
+from advantage_race.value_report import NUTS_WORKERS as VALUE_NUTS_WORKERS
+from advantage_race.value_report import STAGES as VALUE_STAGES
+from advantage_race.value_synthetic import synthetic_value_data
 
 DEFAULT_CHAINS = 4
 DEFAULT_WARMUP = 1000
@@ -49,6 +68,7 @@ DEFAULT_DRAWS = 1000
 DEFAULT_TARGET_ACCEPT = 0.95
 DEFAULT_MAX_TARGET_ACCEPT = 0.99
 DEFAULT_MAX_DRAWS = 20000
+DEFAULT_SEED = 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,6 +127,42 @@ def build_parser() -> argparse.ArgumentParser:
     racing.add_argument(
         "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
     )
+    valuing = commands.add_parser("value", parents=[shared])
+    valuing.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
+    valuing.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
+    valuing.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
+    valuing.add_argument("--max-draws", type=int, default=DEFAULT_MAX_DRAWS)
+    valuing.add_argument("--target-accept", type=float, default=DEFAULT_TARGET_ACCEPT)
+    valuing.add_argument("--max-target-accept", type=float, default=DEFAULT_MAX_TARGET_ACCEPT)
+    valuing.add_argument("--workers", type=int, default=VALUE_NUTS_WORKERS, help="NUTS fits in parallel")
+    valuing.add_argument("--map-workers", type=int, default=max(1, (os.cpu_count() or 1) // MAP_THREADS), help="MAP processes in parallel")
+    valuing.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    valuing.add_argument("--stages", nargs="+", choices=VALUE_STAGES, default=list(VALUE_STAGES))
+    not_preregistered = "any value other than the default marks the run as not pre-registered"
+    valuing.add_argument("--simulation-seeds", type=int, default=SIMULATION_SEEDS, help=not_preregistered)
+    valuing.add_argument("--nuts-seeds", type=int, default=NUTS_SEEDS, help=not_preregistered)
+    valuing.add_argument("--bootstrap-resamples", type=int, default=BOOTSTRAP_RESAMPLES, help=not_preregistered)
+    valuing.add_argument("--bias-replicates", type=int, default=BIAS_REPLICATES, help=not_preregistered)
+    valuing.add_argument("--block-imputations", type=int, default=BLOCK_IMPUTATIONS, help=not_preregistered)
+    valuing.add_argument("--map-refit-resamples", type=int, default=MAP_REFIT_RESAMPLES, help=not_preregistered)
+    valuing.add_argument("--coverage-resamples", type=int, default=COVERAGE_RESAMPLES, help=not_preregistered)
+    valuing.add_argument(
+        "--synthetic",
+        type=int,
+        default=None,
+        metavar="SEED",
+        help="run on a small synthetic data set built from this seed (no real data is read)",
+    )
+    valuing.add_argument(
+        "--outputs-dir",
+        type=Path,
+        default=None,
+        help="directory for the step 7 outputs; default: <cache-dir>/value/outputs (outputs_synthetic-<seed> with --synthetic)",
+    )
+    valuing.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
+    valuing.add_argument(
+        "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
+    )
     return parser
 
 
@@ -149,6 +205,83 @@ def race_config(arguments: argparse.Namespace) -> RaceConfig:
     )
 
 
+def value_config(arguments: argparse.Namespace) -> ValueConfig:
+    settings = SamplerSettings(
+        arguments.chains,
+        arguments.warmup,
+        arguments.draws,
+        arguments.seed,
+        arguments.target_accept,
+        arguments.max_draws,
+        arguments.max_target_accept,
+    )
+    preregistered = SamplerSettings(
+        DEFAULT_CHAINS, DEFAULT_WARMUP, DEFAULT_DRAWS, DEFAULT_SEED, DEFAULT_TARGET_ACCEPT, DEFAULT_MAX_DRAWS, DEFAULT_MAX_TARGET_ACCEPT
+    )
+    return ValueConfig(
+        settings=settings,
+        preregistered_settings=settings == preregistered,
+        workers=arguments.workers,
+        map_workers=arguments.map_workers,
+        stages=tuple(arguments.stages),
+        simulation_seeds=arguments.simulation_seeds,
+        nuts_seeds=arguments.nuts_seeds,
+        bootstrap_resamples=arguments.bootstrap_resamples,
+        bias_replicates=arguments.bias_replicates,
+        block_imputations=arguments.block_imputations,
+        map_refit_resamples=arguments.map_refit_resamples,
+        coverage_resamples=arguments.coverage_resamples,
+    )
+
+
+def refuse_to_replace_real_results(synthetic: object, results_file: Path | None, directory: Path) -> None:
+    if not synthetic:
+        return
+    if results_file is not None and results_file.is_file() and SYNTHETIC_MARK not in results_file.read_text():
+        raise SystemExit(f"{results_file} holds results of a real run; a synthetic run does not replace them")
+    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+        if not json.loads(path.read_text()).get("synthetic"):
+            raise SystemExit(f"{directory} holds outputs of a real run; a synthetic run does not replace them")
+
+
+def finish_value(summary: dict[str, object], arguments: argparse.Namespace) -> int:
+    report = value_results_markdown(summary)
+    synthetic = summary.get("synthetic")
+    default = arguments.cache_dir / "value" / (f"outputs_{synthetic}" if synthetic else "outputs")
+    directory = arguments.outputs_dir or default
+    refuse_to_replace_real_results(synthetic, arguments.results_file, directory)
+    print(report)
+    if arguments.results_file is not None:
+        write_text_atomic(arguments.results_file, report)
+    produced = value_outputs(summary)
+    problems = violations(produced)
+    for problem in problems:
+        print(f"FAIL {problem}", file=sys.stderr)
+    for name, path in write_outputs(directory, produced).items():
+        print(f"output {name}: {path}")
+    return 1 if problems else 0
+
+
+def run_value(arguments: argparse.Namespace) -> int:
+    if arguments.from_summary is not None:
+        return finish_value(json.loads(arguments.from_summary.read_text()), arguments)
+    numpyro.set_host_device_count(arguments.chains)
+    if arguments.synthetic is not None:
+        data, episodes = synthetic_value_data(arguments.synthetic)
+    else:
+        transport = HttpTransport(network_policy(arguments))
+        game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
+        acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
+        aliases = load_player_aliases(next(iter(acquired.values())))
+        aggregates = acquire_aggregates(arguments.cache_dir, arguments.clone_dir, transport)
+        games = load_games(arguments.cache_dir, list(acquired), aliases)
+        episodes, panel = concatenate(games)
+        contexts = load_contexts(arguments.cache_dir, list(acquired), aliases)
+        data = build_value_data(contexts, episodes, panel, aggregates, aliases, [game.key for game in games])
+    summary = value(arguments.cache_dir, data, episodes, value_config(arguments), lambda message: print(message, flush=True))
+    return finish_value(summary, arguments)
+
+
 def render_race_summary(source: Path, results_file: Path | None) -> int:
     report = race_results_markdown(json.loads(source.read_text()))
     print(report)
@@ -167,6 +300,8 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
 def run(arguments: argparse.Namespace) -> int:
     if arguments.command == "race" and arguments.from_summary is not None:
         return render_race_summary(arguments.from_summary, arguments.results_file)
+    if arguments.command == "value":
+        return run_value(arguments)
     transport = HttpTransport(network_policy(arguments))
     game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
     acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
