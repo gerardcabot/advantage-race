@@ -10,6 +10,7 @@ import pytest
 
 from advantage_race import hesitation_models as hm
 from advantage_race import hesitation_report as hr
+from advantage_race import value_report
 from advantage_race.cli import main
 from advantage_race.hesitation_data import keyed, synthetic_hesitation_data
 from advantage_race.hesitation_report import HesitationConfig, classify, outcome_sentence
@@ -150,8 +151,7 @@ def test_the_game_resamples_reproduce_step_6_and_the_own_stream_is_separate() ->
     assert not np.array_equal(simulation, own)
 
 
-def test_the_game_resamples_equal_step_6_value_report_when_it_is_available() -> None:
-    value_report = pytest.importorskip("advantage_race.value_report")
+def test_the_game_resamples_equal_step_6_value_report() -> None:
     expected = np.random.default_rng(value_report.streams(5).games).integers(0, 10, (999, 10))
     np.testing.assert_array_equal(hr.step6_game_resamples(5, 10, 999), expected)
 
