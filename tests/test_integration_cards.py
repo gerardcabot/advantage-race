@@ -17,7 +17,6 @@ __all__ = ["game_ids"]
 
 @pytest.fixture(scope="module")
 def structure(game_ids: list[int]) -> cards_data.CardsData:
-    pytest.importorskip("advantage_race.hesitation_data", reason="step 8 reads step 7's catch population; merge feature/hesitation first")
     aliases = load_player_aliases(GamePaths(CACHE_DIR, game_ids[0]))
     episodes, panel = concatenate(load_games(CACHE_DIR, game_ids, aliases))
     empty = pd.DataFrame()

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from advantage_race import cards_season
+from advantage_race import cards_season, value_drive
 from advantage_race.cards_reliability import LOW_QUANTILE
 from tests.cards_fixtures import write_step6, write_step7
 
@@ -119,7 +119,6 @@ def test_end_type_metric_reads_the_draws_file_and_uses_the_five_percent_tau_quan
 
 
 def test_binomial_shrinkage_matches_step_6() -> None:
-    value_drive = pytest.importorskip("advantage_race.value_drive")
     rng = np.random.default_rng(2)
     alpha, tau, n = rng.normal(-1, 0.1, 200), np.abs(rng.normal(0.5, 0.1, 200)), np.array([0, 3, 30, 300])
     expected = value_drive.binomial_shrinkage(SimpleNamespace(alpha=alpha, tau=tau), n)
