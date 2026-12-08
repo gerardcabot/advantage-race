@@ -18,6 +18,12 @@ dependencies = [
     "scipy>=1.11",
 ]
 
+[project.optional-dependencies]
+viewer = [
+    "plotly>=6.6",
+    "streamlit>=1.56",
+]
+
 [project.scripts]
 advantage-race = "advantage_race.cli:main"
 

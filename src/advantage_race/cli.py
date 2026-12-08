@@ -15,6 +15,7 @@ from advantage_race.acquisition import (
     RetryPolicy,
     acquire_games,
     list_game_ids,
+    sha256_of,
 )
 from advantage_race.aliases import load_player_aliases
 from advantage_race.closing_data import CLOSEST, GAP_DEFINITIONS
@@ -42,6 +43,8 @@ from advantage_race.sync import (
     sync_report,
     validation_failures,
 )
+from advantage_race.viewer_export import export_viewer_results
+from advantage_race.viewer_results import BUNDLE_NAME
 
 DEFAULT_CHAINS = 4
 DEFAULT_WARMUP = 1000
@@ -107,6 +110,11 @@ def build_parser() -> argparse.ArgumentParser:
     racing.add_argument(
         "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
     )
+    exporting = commands.add_parser("viewer-export", parents=[shared])
+    exporting.add_argument(
+        "--race-summary", type=Path, required=True, help="step 5 run summary (race/race_summary_<key>.json under the cache directory)"
+    )
+    exporting.add_argument("--output", type=Path, default=None, help="bundle path; default: <cache-dir>/viewer/" + BUNDLE_NAME)
     return parser
 
 
@@ -176,6 +184,10 @@ def run(arguments: argparse.Namespace) -> int:
     reports: list[GameReport] = []
     quality: list[dict[str, object]] = []
     aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
+    if arguments.command == "viewer-export":
+        target = export_viewer_results(arguments.cache_dir, arguments.race_summary, list(acquired), arguments.output)
+        print(f"{target} sha256={sha256_of(target)} bytes={target.stat().st_size}")
+        return 0
     if arguments.command == "closing-curve":
         numpyro.set_host_device_count(arguments.chains)
         games = load_games(arguments.cache_dir, list(acquired), aliases)
