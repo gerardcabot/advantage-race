@@ -4,8 +4,9 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpyro
 
@@ -33,6 +34,10 @@ from advantage_race.paths import DEFAULT_CACHE_DIR
 from advantage_race.race_data import THRESHOLDS_FT
 from advantage_race.race_markdown import results_markdown as race_results_markdown
 from advantage_race.race_report import MAP_THREADS, NUTS_CORES_PER_FIT, STAGES, RaceConfig, load_race_data, race
+from advantage_race.robust_markdown import OFFICIAL_RESULTS_FILE
+from advantage_race.robust_markdown import results_markdown as robust_results_markdown
+from advantage_race.robust_report import PHASES, RobustConfig, robustness
+from advantage_race.robust_tasks import synthetic_data
 from advantage_race.smoothing import load_smoothed_tracking
 from advantage_race.smoothing_report import GameReport, format_report, game_report
 from advantage_race.sync import (
@@ -49,6 +54,7 @@ DEFAULT_DRAWS = 1000
 DEFAULT_TARGET_ACCEPT = 0.95
 DEFAULT_MAX_TARGET_ACCEPT = 0.99
 DEFAULT_MAX_DRAWS = 20000
+DEFAULT_ROBUST_WORKERS = 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,7 +113,75 @@ def build_parser() -> argparse.ArgumentParser:
     racing.add_argument(
         "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
     )
+    robust = commands.add_parser("robustness", parents=[shared])
+    robust.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
+    robust.add_argument("--warmup", type=int, default=DEFAULT_WARMUP)
+    robust.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
+    robust.add_argument("--max-draws", type=int, default=DEFAULT_MAX_DRAWS)
+    robust.add_argument("--target-accept", type=float, default=DEFAULT_TARGET_ACCEPT)
+    robust.add_argument("--max-target-accept", type=float, default=DEFAULT_MAX_TARGET_ACCEPT)
+    robust.add_argument("--workers", type=int, default=DEFAULT_ROBUST_WORKERS, help="NUTS fits in parallel, one process per fit")
+    robust.add_argument("--seed", type=int, default=0)
+    robust.add_argument(
+        "--stages", nargs="+", choices=PHASES, default=list(PHASES), help="phases of design §9 to run; others are only read"
+    )
+    robust.add_argument("--synthetic", action="store_true", help="run on a small simulated data set (no real data, no real fit)")
+    robust.add_argument("--force-select", action="store_true", help="allow --select to contradict a completed Q1 selection")
+    robust.add_argument("--select", choices=("R0", "R1", "R2"), default=None, help="override the Q1 selection used by the T4-c repeat")
+    robust.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
     return parser
+
+
+def robust_config(arguments: argparse.Namespace) -> RobustConfig:
+    settings = SamplerSettings(
+        arguments.chains,
+        arguments.warmup,
+        arguments.draws,
+        arguments.seed,
+        arguments.target_accept,
+        arguments.max_draws,
+        arguments.max_target_accept,
+    )
+    return RobustConfig(
+        settings=settings,
+        workers=arguments.workers,
+        phases=tuple(arguments.stages),
+        selected=arguments.select,
+        force_select=arguments.force_select,
+    )
+
+
+def is_official_results_file(path: Path) -> bool:
+    return path.name == OFFICIAL_RESULTS_FILE.name and path.resolve().parent.name == OFFICIAL_RESULTS_FILE.parent.name
+
+
+def run_robustness(arguments: argparse.Namespace) -> int:
+    if arguments.synthetic and arguments.results_file is not None and is_official_results_file(arguments.results_file):
+        print(f"refusing to write a synthetic rehearsal to {OFFICIAL_RESULTS_FILE}; choose another --results-file", flush=True)
+        return 2
+    numpyro.set_host_device_count(arguments.chains)
+    config = robust_config(arguments)
+    if arguments.synthetic:
+        data = synthetic_data(arguments.seed)
+    else:
+        from advantage_race.robust_real import build_real_data
+
+        transport = HttpTransport(network_policy(arguments))
+        game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
+        acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
+        aliases = load_player_aliases(next(iter(acquired.values()))) if acquired else {}
+        games = load_games(arguments.cache_dir, list(acquired), aliases)
+        data = build_real_data(arguments.cache_dir, games, aliases, config.settings, config.workers)
+    summary_dir = arguments.cache_dir / ("closing" if not arguments.synthetic else "robust_synthetic") / "robust"
+
+    def write(summary: Mapping[str, Any]) -> None:
+        write_text_atomic(summary_dir / f"robust_summary_{summary['run_key']}.json", json.dumps(summary, indent=1, default=str))
+        if arguments.results_file is not None:
+            write_text_atomic(arguments.results_file, robust_results_markdown(summary))
+
+    summary = robustness(arguments.cache_dir, data, config, lambda message: print(message, flush=True), write)
+    print(robust_results_markdown(summary))
+    return 0
 
 
 def closing_config(arguments: argparse.Namespace) -> ClosingConfig:
@@ -165,6 +239,8 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
 
 
 def run(arguments: argparse.Namespace) -> int:
+    if arguments.command == "robustness":
+        return run_robustness(arguments)
     if arguments.command == "race" and arguments.from_summary is not None:
         return render_race_summary(arguments.from_summary, arguments.results_file)
     transport = HttpTransport(network_policy(arguments))
