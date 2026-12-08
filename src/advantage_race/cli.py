@@ -22,6 +22,7 @@ from advantage_race.closing_model import SHAPES, SamplerSettings
 from advantage_race.closing_report import ClosingConfig, closing_curve, concatenate, load_games, results_markdown
 from advantage_race.episode_report import format_quality, game_quality
 from advantage_race.episode_store import load_game_episodes
+from advantage_race.figures import make_figures
 from advantage_race.io_utils import write_text_atomic
 from advantage_race.loaders import load_events, load_game_data, load_tracking
 from advantage_race.orientation import (
@@ -29,7 +30,7 @@ from advantage_race.orientation import (
     estimate_attacking_directions,
     estimate_hoop,
 )
-from advantage_race.paths import DEFAULT_CACHE_DIR
+from advantage_race.paths import DEFAULT_CACHE_DIR, GamePaths
 from advantage_race.race_data import THRESHOLDS_FT
 from advantage_race.race_markdown import results_markdown as race_results_markdown
 from advantage_race.race_report import MAP_THREADS, NUTS_CORES_PER_FIT, STAGES, RaceConfig, load_race_data, race
@@ -69,6 +70,7 @@ DEFAULT_TARGET_ACCEPT = 0.95
 DEFAULT_MAX_TARGET_ACCEPT = 0.99
 DEFAULT_MAX_DRAWS = 20000
 DEFAULT_SEED = 0
+DEFAULT_FIGURES_DIR = Path("docs/figures")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -163,7 +165,28 @@ def build_parser() -> argparse.ArgumentParser:
     valuing.add_argument(
         "--from-summary", type=Path, default=None, help="render the report from this cached run summary (JSON) without running anything"
     )
+    drawing = commands.add_parser("figures", help="draw the README figures from the cached results; no fitting, no network")
+    drawing.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR)
+    drawing.add_argument(
+        "--games", type=int, nargs="+", default=None, help="games whose event labels draw the zones; default: every cached game"
+    )
+    drawing.add_argument("--output-dir", type=Path, default=DEFAULT_FIGURES_DIR)
+    drawing.add_argument("--value-dir", type=Path, default=None, help="step 6 outputs; default: <cache-dir>/value/outputs")
     return parser
+
+
+def cached_game_ids(cache_dir: Path) -> list[int]:
+    return sorted(int(path.name) for path in (cache_dir / "raw").iterdir() if path.is_dir() and path.name.isdigit())
+
+
+def draw_figures(arguments: argparse.Namespace) -> int:
+    game_ids = arguments.games or cached_game_ids(arguments.cache_dir)
+    aliases = load_player_aliases(GamePaths(arguments.cache_dir, game_ids[0])) if game_ids else {}
+    events = [load_events(GamePaths(arguments.cache_dir, game_id), aliases) for game_id in game_ids]
+    value_dir = arguments.value_dir or arguments.cache_dir / "value" / "outputs"
+    for path in make_figures(arguments.cache_dir, arguments.output_dir, value_dir, events):
+        print(path)
+    return 0
 
 
 def closing_config(arguments: argparse.Namespace) -> ClosingConfig:
@@ -298,6 +321,8 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
 
 
 def run(arguments: argparse.Namespace) -> int:
+    if arguments.command == "figures":
+        return draw_figures(arguments)
     if arguments.command == "race" and arguments.from_summary is not None:
         return render_race_summary(arguments.from_summary, arguments.results_file)
     if arguments.command == "value":
