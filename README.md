@@ -4,7 +4,7 @@ How long an offensive advantage lasts and what hesitation costs, on SkillCorner 
 
 ## Reproduce from a clean environment
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). The data (about 361 MB of tracking for 10 games) is downloaded into `.cache/` and is never committed.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The data (about 361 MB of tracking for 10 games) is downloaded into `.cache/` and is never committed.
 
 ```bash
 uv sync
