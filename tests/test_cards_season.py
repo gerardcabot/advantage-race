@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from advantage_race import cards_season, value_drive
+from advantage_race import cards_models, cards_season, value_drive
 from advantage_race.cards_reliability import LOW_QUANTILE
 from tests.cards_fixtures import write_step6, write_step7
 
@@ -98,7 +98,7 @@ def test_free_throw_low_variance_uses_the_five_percent_draw_quantile_when_draws_
 
 def test_drive_metric_without_tau_draws_has_no_level_two(tmp_path: Path) -> None:
     step_8 = cards_season.load_step6(write_step6(tmp_path, PLAYERS, exports=False), synthetic_run=True).payloads["step_8"]
-    metric = cards_season.drive_metric(step_8, None)
+    metric = cards_season.drive_metric(step_8)
     assert metric.tau2_low is None
     assert metric.players["reliability_low"].isna().all()
     payload = cards_season.season_payload(metric)
@@ -118,11 +118,24 @@ def test_end_type_metric_reads_the_draws_file_and_uses_the_five_percent_tau_quan
     np.testing.assert_allclose(metric.players["reliability_low"], expected)
 
 
-def test_binomial_shrinkage_matches_step_6() -> None:
+def test_binomial_shrinkage_matches_step_6(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(2)
     alpha, tau, n = rng.normal(-1, 0.1, 200), np.abs(rng.normal(0.5, 0.1, 200)), np.array([0, 3, 30, 300])
-    expected = value_drive.binomial_shrinkage(SimpleNamespace(alpha=alpha, tau=tau), n)
-    np.testing.assert_allclose(cards_season.binomial_shrinkage(alpha, tau, n), expected)
+    expected = value_drive.binomial_shrinkage(value_drive.RateDraws((), alpha, tau, np.zeros(200), np.zeros((200, 0)), np.zeros((0, 0))), n)
+    step_6 = value_drive.binomial_shrinkage
+    calls: list[np.ndarray] = []
+
+    def recorded(draws: value_drive.RateDraws, counts: np.ndarray) -> np.ndarray:
+        calls.append(counts)
+        return step_6(draws, counts)
+
+    monkeypatch.setattr(value_drive, "binomial_shrinkage", recorded)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        shrinkage = cards_season.binomial_shrinkage(alpha.tolist(), tau.tolist(), n)
+    np.testing.assert_array_equal(shrinkage, expected)
+    assert len(calls) == 1
+    assert cards_models.binomial_shrinkage is cards_season.binomial_shrinkage
 
 
 def test_binomial_shrinkage_formula() -> None:
@@ -162,7 +175,7 @@ def test_drive_metric_with_exported_draws_uses_them_for_both_levels(tmp_path: Pa
     step_8 = cards_season.load_step6(write_step6(tmp_path, PLAYERS), synthetic_run=True).payloads["step_8"]
     possession = step_8["drive_players"]["possession"]
     alpha, tau = np.asarray(possession["alpha_draws"]), np.asarray(possession["tau_draws"])
-    metric = cards_season.drive_metric(step_8, None)
+    metric = cards_season.drive_metric(step_8)
     drives = metric.players["drives"].to_numpy(dtype=float)
     assert metric.tau2_low == pytest.approx(np.quantile(tau**2, LOW_QUANTILE))
     assert metric.tau2_median == pytest.approx(np.median(tau**2))
@@ -174,7 +187,7 @@ def test_drive_metric_with_exported_draws_uses_them_for_both_levels(tmp_path: Pa
 
 def test_drive_payload_carries_the_step_6_verdict(tmp_path: Path) -> None:
     loaded = cards_season.load_step6(write_step6(tmp_path, PLAYERS), synthetic_run=True)
-    metric = cards_season.drive_metric(loaded.payloads["step_8"], loaded.payloads["drive_value"], loaded.payloads["verdicts"]["drive"])
+    metric = cards_season.drive_metric(loaded.payloads["step_8"], loaded.payloads["verdicts"]["drive"])
     assert metric.extra["verdict"] == {"verdict": "fixture drive verdict"}
 
 

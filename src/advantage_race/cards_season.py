@@ -12,6 +12,7 @@ import pandas as pd
 from scipy.special import expit, logit
 from scipy.stats import halfnorm
 
+from advantage_race import value_drive
 from advantage_race.cards_reliability import LOW_QUANTILE, LOWER, THRESHOLD, UPPER, Z, metric_status
 from advantage_race.race_model import LOG_SCALE
 
@@ -372,7 +373,7 @@ def free_throw_metric(step_8: Mapping[str, Any]) -> SeasonMetric:
     )
 
 
-def drive_metric(step_8: Mapping[str, Any], drive_value: Mapping[str, Any] | None, verdict: Any = None) -> SeasonMetric:
+def drive_metric(step_8: Mapping[str, Any], verdict: Any = None) -> SeasonMetric:
     possession = step_8["drive_players"]["possession"]
     rows = possession["players"]
     table = pd.DataFrame(
@@ -391,8 +392,8 @@ def drive_metric(step_8: Mapping[str, Any], drive_value: Mapping[str, Any] | Non
     )
     rate = float(possession["average_player"]["rate"]["median"])
     drives = table["drives"].to_numpy(dtype=float)
-    found = possession.get("tau_draws") or (drive_value or {}).get("tau_draws")
-    alpha = possession.get("alpha_draws") or (drive_value or {}).get("alpha_draws")
+    found = possession.get("tau_draws")
+    alpha = possession.get("alpha_draws")
     n_h = harmonic(drives)
     if found is not None and alpha is not None:
         tau = np.asarray(found, dtype=float)
@@ -434,11 +435,12 @@ def binomial_shrinkage_low(alpha: np.ndarray, tau2_low: float, n: np.ndarray) ->
 
 
 def binomial_shrinkage(alpha: np.ndarray, tau: np.ndarray, n: np.ndarray) -> np.ndarray:
-    rate = expit(np.asarray(alpha, dtype=float))[:, None]
-    between = np.square(np.asarray(tau, dtype=float))[:, None]
+    alpha = np.asarray(alpha, dtype=float)
+    draws = value_drive.RateDraws(
+        (), alpha, np.asarray(tau, dtype=float), np.zeros(len(alpha)), np.zeros((len(alpha), 0)), np.zeros((0, 0))
+    )
     with np.errstate(divide="ignore", invalid="ignore"):
-        within = 1.0 / (np.asarray(n, dtype=float)[None, :] * rate * (1 - rate))
-        return np.where(np.asarray(n)[None, :] > 0, between / (between + within), 0.0).mean(axis=0)
+        return value_drive.binomial_shrinkage(draws, n)
 
 
 def end_type_metric(name: str, draws: Mapping[str, np.ndarray], season_drives: pd.Series) -> SeasonMetric:

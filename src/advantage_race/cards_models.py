@@ -18,6 +18,7 @@ from numpyro.optim import Adam
 from scipy.special import expit, logit
 
 from advantage_race.cards_reliability import LOW_QUANTILE, LOWER, UPPER, Likelihood
+from advantage_race.cards_season import binomial_shrinkage
 from advantage_race.closing_model import (
     INITIAL_FIT_LEARNING_RATE,
     Check,
@@ -238,14 +239,6 @@ def fit_player_model(data: PlayerData, settings: SamplerSettings) -> Fit:
 def interval(values: np.ndarray) -> dict[str, float]:
     low, high = np.quantile(values, [LOWER, UPPER])
     return {"mean": float(np.mean(values)), "median": float(np.median(values)), "low": float(low), "high": float(high)}
-
-
-def binomial_shrinkage(alpha: np.ndarray, tau: np.ndarray, n: np.ndarray) -> np.ndarray:
-    rate = expit(np.asarray(alpha, dtype=float))[:, None]
-    between = np.square(np.asarray(tau, dtype=float))[:, None]
-    within = 1.0 / (np.asarray(n, dtype=float)[None, :] * rate * (1 - rate))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(np.asarray(n)[None, :] > 0, between / (between + within), 0.0).mean(axis=0)
 
 
 def binomial_shrinkage_at(alpha: np.ndarray, tau2: float, n: np.ndarray) -> np.ndarray:

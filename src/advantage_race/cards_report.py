@@ -43,6 +43,7 @@ from advantage_race.cards_reliability import (
 from advantage_race.closing_model import COVERAGE, SamplerSettings
 from advantage_race.io_utils import remove_stale_parts, write_text_atomic
 from advantage_race.race_simulation import calibration_threshold
+from advantage_race.value_report import WORKER_HASH_SEED, fixed_hash_seed
 
 VERSION = 1
 ROBUST_LAMBDA_PATH = ("error_models", "R2", "parameters", "lambda")
@@ -351,7 +352,7 @@ class Runner:
                 results[key] = self.store(key, function(spec), path)
             return {key: results[key] for key in tasks}
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(self.workers, mp_context=context, max_tasks_per_child=1) as pool:
+        with fixed_hash_seed(WORKER_HASH_SEED), ProcessPoolExecutor(self.workers, mp_context=context, max_tasks_per_child=1) as pool:
             futures: dict[Future[dict[str, Any]], str] = {pool.submit(function, spec): key for key, (function, spec, _) in todo.items()}
             for future in as_completed(futures):
                 key = futures[future]
@@ -799,7 +800,7 @@ def season_section(
         try:
             loaded = cards_season.load_step6(directory, synthetic)
             step_8, shot_value = loaded.payloads["step_8"], loaded.payloads["shot_value"]
-            metrics.append(cards_season.drive_metric(step_8, loaded.payloads.get("drive_value"), loaded.payloads["verdicts"]["drive"]))
+            metrics.append(cards_season.drive_metric(step_8, loaded.payloads["verdicts"]["drive"]))
             for name in ("turnover", "kickout"):
                 source = Path(str(step_8["end_type_draws_files"][name]))
                 path = source if source.is_file() else directory / source.name

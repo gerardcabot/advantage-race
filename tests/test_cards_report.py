@@ -13,6 +13,7 @@ from advantage_race import cards_report, cards_season
 from advantage_race.cards_data import METRIC_BY_ID, synthetic_cards_data
 from advantage_race.closing_model import SamplerSettings
 from advantage_race.race_simulation import calibration_threshold
+from tests import race_tasks
 from tests.cards_fixtures import write_step6, write_step7
 
 CALLS: list[int] = []
@@ -282,3 +283,12 @@ def test_a_real_run_writes_the_markdown_into_the_repository_docs_by_default() ->
     assert cards_cli.REPOSITORY_RESULTS.parent.name == "docs"
     assert cards_cli.results_path(3, None) is None
     assert cards_cli.results_path(3, Path("x.md")) == Path("x.md")
+
+
+def test_every_cards_worker_hashes_strings_the_same_whatever_the_parent_hash_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hashes = []
+    for seed in ("1", "2"):
+        monkeypatch.setenv("PYTHONHASHSEED", seed)
+        runner = cards_report.Runner(tmp_path / seed, 2, lambda _: None)
+        hashes.append(runner.run({"hash": (race_tasks.string_hash, "advantage race")})["hash"]["hash"])
+    assert hashes[0] == hashes[1]
