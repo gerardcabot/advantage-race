@@ -13,6 +13,7 @@ from advantage_race.closing_model import SamplerSettings, prior_scales
 from advantage_race.robust_markdown import SYNTHETIC_MARK, results_markdown
 from advantage_race.robust_model import ErrorTruth
 from advantage_race.robust_tasks import error_models, synthetic_data, synthetic_keyframes, synthetic_lambda_inputs
+from tests import race_tasks
 
 STEP_4_DIGEST = "26b1783202052bdf"
 STEP_5_DIGEST = "9953e02215df5af3"
@@ -420,3 +421,12 @@ def test_the_simulation_truth_is_evaluated_on_the_simulated_data_grid(monkeypatc
     )
     assert robust_tasks.run_simulation_task(task)["failed"]
     assert seen == [len(shorter.time_s)] and len(shorter.time_s) < len(data.arrays.time_s)
+
+
+def test_every_robust_worker_hashes_strings_the_same_whatever_the_parent_hash_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hashes = []
+    for seed in ("1", "2"):
+        monkeypatch.setenv("PYTHONHASHSEED", seed)
+        pending: robust_report.Pending = {("hash",): (race_tasks.string_hash, "advantage race", tmp_path / seed / "hash.json")}
+        hashes.append(robust_report.execute(pending, 2, 1, lambda _: None)[("hash",)]["hash"])
+    assert hashes[0] == hashes[1]

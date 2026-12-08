@@ -36,6 +36,7 @@ from advantage_race.robust_tasks import (
     run_logo_task,
     run_simulation_task,
 )
+from advantage_race.value_report import WORKER_HASH_SEED, fixed_hash_seed
 
 ROBUST_VERSION = 1
 PHASES = ("0", "A1", "A2", "A3", "B", "C")
@@ -87,9 +88,10 @@ def execute(pending: Pending, workers: int, chains: int, progress: Callable[[str
         return results
     failures: dict[tuple[str, ...], str] = {}
     context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(
-        workers, mp_context=context, initializer=_initialise_worker, initargs=(chains,), max_tasks_per_child=1
-    ) as pool:
+    with (
+        fixed_hash_seed(WORKER_HASH_SEED),
+        ProcessPoolExecutor(workers, mp_context=context, initializer=_initialise_worker, initargs=(chains,), max_tasks_per_child=1) as pool,
+    ):
         futures: dict[Future[dict[str, Any]], tuple[str, ...]] = {
             pool.submit(function, argument): label for label, (function, argument, _) in to_run.items()
         }
