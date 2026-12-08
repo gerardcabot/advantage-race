@@ -41,6 +41,10 @@ def clock_never_runs(panel: pd.DataFrame) -> pd.Series:
     return at_risk.groupby("episode_id")["game_clock_stopped"].all()
 
 
+def r0_logo_row(stored: Mapping[str, Any]) -> dict[str, Any]:
+    return {"elpd": float(stored["elpd"]), "diagnostics": {"passed": bool(stored["diagnostics_passed"])}, "typical": {}}
+
+
 def build_real_data(
     cache_dir: Path, games: Sequence[GameTables], aliases: Mapping[int, int], settings: SamplerSettings, workers: int
 ) -> RobustData:
@@ -59,12 +63,7 @@ def build_real_data(
     for game in games:
         path = checkpoint_path(cache_dir, games, config, "logo", [game.game_id, PRIMARY_SHAPE], logo_spec(spec))
         if path.is_file():
-            stored = json.loads(path.read_text())
-            r0_logo[game.game_id] = {
-                "elpd": float(stored["elpd"]),
-                "diagnostics": {"passed": bool(stored["diagnostics"]["passed"])},
-                "typical": {},
-            }
+            r0_logo[game.game_id] = r0_logo_row(json.loads(path.read_text()))
     rows = person_period(episodes, panel)
     table = prepared.table
     flagged = robust_extras.extrapolated_cells(table, rows, panel, arrays.gap.shape) & arrays.at_risk

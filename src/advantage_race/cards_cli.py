@@ -90,7 +90,9 @@ def real_data(arguments: argparse.Namespace, acquired: dict[int, GamePaths], ali
     names, teams = player_names([load_game_data(paths, aliases) for paths in acquired.values()])
     shots = pd.concat(
         [
-            load_events(paths, aliases)["shots"].assign(gameId=game_id)[["playerId", "gameId", "catchAndShoot"]]
+            load_events(paths, aliases)["shots"]
+            .assign(gameId=game_id)
+            .rename(columns={"shooterId": "playerId"})[["playerId", "gameId", "catchAndShoot"]]
             for game_id, paths in acquired.items()
         ],
         ignore_index=True,
