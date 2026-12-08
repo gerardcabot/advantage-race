@@ -20,6 +20,7 @@ from advantage_race.acquisition import (
     sha256_of,
 )
 from advantage_race.aliases import load_player_aliases
+from advantage_race.cards_cli import add_cards_parser, run_cards, sampler_defaults
 from advantage_race.closing_data import CLOSEST, GAP_DEFINITIONS
 from advantage_race.closing_model import SHAPES, SamplerSettings
 from advantage_race.closing_report import ClosingConfig, closing_curve, concatenate, load_games, results_markdown
@@ -248,6 +249,13 @@ def build_parser() -> argparse.ArgumentParser:
     robust.add_argument("--force-select", action="store_true", help="allow --select to contradict a completed Q1 selection")
     robust.add_argument("--select", choices=("R0", "R1", "R2"), default=None, help="override the Q1 selection used by the T4-c repeat")
     robust.add_argument("--results-file", type=Path, default=None, help="also write the generated results report (Markdown) here")
+    add_cards_parser(
+        commands,
+        shared,
+        sampler_defaults(
+            DEFAULT_CHAINS, DEFAULT_WARMUP, DEFAULT_DRAWS, DEFAULT_MAX_DRAWS, DEFAULT_TARGET_ACCEPT, DEFAULT_MAX_TARGET_ACCEPT
+        ),
+    )
     return parser
 
 
@@ -494,6 +502,13 @@ def network_policy(arguments: argparse.Namespace) -> NetworkPolicy:
     return NetworkPolicy(arguments.timeout, retry)
 
 
+def acquired_with_aliases(arguments: argparse.Namespace) -> tuple[dict[int, GamePaths], dict[int, int]]:
+    transport = HttpTransport(network_policy(arguments))
+    game_ids = arguments.games or list_game_ids(transport, arguments.clone_dir)
+    acquired = acquire_games(game_ids, arguments.cache_dir, arguments.clone_dir, arguments.seed_dir, transport)
+    return acquired, load_player_aliases(next(iter(acquired.values())))
+
+
 def run(arguments: argparse.Namespace) -> int:
     if arguments.command == "robustness":
         return run_robustness(arguments)
@@ -503,6 +518,8 @@ def run(arguments: argparse.Namespace) -> int:
         return draw_figures(arguments)
     if arguments.command == "race" and arguments.from_summary is not None:
         return render_race_summary(arguments.from_summary, arguments.results_file)
+    if arguments.command == "cards":
+        return run_cards(arguments, lambda: acquired_with_aliases(arguments))
     if arguments.command == "value":
         return run_value(arguments)
     transport = HttpTransport(network_policy(arguments))

@@ -1,0 +1,71 @@
+{
+ "version": 1,
+ "code": "d6362d36e68c0552",
+ "mode": "synthetic",
+ "lambda_max": {
+  "lambda_max": 6.927238844164085,
+  "target": 2.9774442007840425,
+  "seeds": 100,
+  "variance_at_documented_scale": 0.17826898501311472,
+  "bracket_high": 8.0
+ },
+ "error_models": {
+  "R0": {
+   "parameters": {
+    "lambda": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "R1_0": {
+   "parameters": {
+    "lambda": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "R1": {
+   "parameters": {
+    "lambda": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "R2": {
+   "parameters": {
+    "lambda": [
+     2.0379070580005654,
+     3.328067898750305,
+     4.7709318041801465
+    ]
+   }
+  },
+  "R3": {
+   "parameters": {
+    "lambda": [
+     1.0,
+     1.0,
+     1.0
+    ]
+   }
+  },
+  "R3+": {
+   "parameters": {
+    "lambda": [
+     6.927238844164085,
+     6.927238844164085,
+     6.927238844164085
+    ]
+   }
+  }
+ },
+ "identification": {
+  "lambda_read": false
+ }
+}
