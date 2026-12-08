@@ -1,0 +1,21 @@
+name: Download smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run advantage-race fetch --games 114086 --timeout 60 --max-attempts 3 --backoff 5
+      - run: uv run advantage-race validate-sync --games 114086

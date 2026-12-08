@@ -4,10 +4,22 @@ version = "0.1.0"
 description = "Advantage race: how long an offensive advantage lasts and what hesitation costs, on SkillCorner ACB open data"
 license = "MIT"
 license-files = ["LICENSE.md"]
+readme = "README.md"
 authors = [
     { name = "Gerard Cabot" }
 ]
-requires-python = ">=3.11"
+keywords = ["basketball", "sports-analytics", "tracking-data", "skillcorner", "bayesian", "survival-analysis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+requires-python = ">=3.12"
 dependencies = [
     "arviz>=0.23.4",
     "jax>=0.10.2",
@@ -17,6 +29,11 @@ dependencies = [
     "pyarrow>=15",
     "scipy>=1.11",
 ]
+
+[project.urls]
+Homepage = "https://github.com/gerardcabot/advantage-race"
+Repository = "https://github.com/gerardcabot/advantage-race"
+Issues = "https://github.com/gerardcabot/advantage-race/issues"
 
 [project.scripts]
 advantage-race = "advantage_race.cli:main"
