@@ -765,6 +765,29 @@ def tracking_error_bound(data: CardsData, fit: Mapping[str, Any], summary_path: 
     }
 
 
+def end_type_draws_path(directory: Path, recorded: str) -> Path:
+    source = Path(recorded)
+    candidates = (source, directory / source.name, directory.parent / "draws" / source.name)
+    return next((path for path in candidates if path.is_file()), source)
+
+
+def step6_season_metrics(directory: Path, data: CardsData) -> tuple[cards_season.Loaded, list[cards_season.SeasonMetric]]:
+    drives = cards_season.season_counts(data.season_drives, ("total_drives",))["total_drives"]
+    shots_columns = [name for name in ("two_attempts", "three_attempts") if name in data.season_shots]
+    attempts = cards_season.season_counts(data.season_shots, shots_columns) if shots_columns else pd.DataFrame()
+    loaded = cards_season.load_step6(directory, data.synthetic is not None)
+    step_8, shot_value = loaded.payloads["step_8"], loaded.payloads["shot_value"]
+    metrics = [cards_season.drive_metric(step_8, loaded.payloads["verdicts"]["drive"])]
+    for name in ("turnover", "kickout"):
+        path = end_type_draws_path(directory, str(step_8["end_type_draws_files"][name]))
+        metrics.append(cards_season.end_type_metric(name, cards_season.read_draws(path), drives))
+    for key, column in (("S3_two", "two_attempts"), ("S3_three", "three_attempts")):
+        series = attempts[column] if column in attempts else pd.Series(dtype=float)
+        metrics.append(cards_season.shooter_metric(step_8, shot_value, key, series))
+    metrics.append(cards_season.free_throw_metric(step_8))
+    return loaded, metrics
+
+
 def season_section(
     data: CardsData,
     config: CardsConfig,
@@ -772,7 +795,6 @@ def season_section(
     fits: Mapping[str, Mapping[str, Any]],
     log: Callable[[str], None],
 ) -> dict[str, Any]:
-    synthetic = data.synthetic is not None
     rng = cards_reliability.seeded(config.seed, OWN_ENTROPY, STREAMS["season"])
     net = cards_season.catch_and_shoot_net(data.season_shots, data.shots)
     if net["violations"]:
@@ -791,23 +813,11 @@ def season_section(
     ]
     not_available: dict[str, str] = {}
     step6_status: dict[str, Any] = {"status": "not run"}
-    drives = cards_season.season_counts(data.season_drives, ("total_drives",))["total_drives"]
-    shots_columns = [name for name in ("two_attempts", "three_attempts") if name in data.season_shots]
-    attempts = cards_season.season_counts(data.season_shots, shots_columns) if shots_columns else pd.DataFrame()
     directory = config.step6_dir
     if directory is not None and directory.is_dir():
         try:
-            loaded = cards_season.load_step6(directory, synthetic)
-            step_8, shot_value = loaded.payloads["step_8"], loaded.payloads["shot_value"]
-            metrics.append(cards_season.drive_metric(step_8, loaded.payloads["verdicts"]["drive"]))
-            for name in ("turnover", "kickout"):
-                source = Path(str(step_8["end_type_draws_files"][name]))
-                path = source if source.is_file() else directory / source.name
-                metrics.append(cards_season.end_type_metric(name, cards_season.read_draws(path), drives))
-            for key, column in (("S3_two", "two_attempts"), ("S3_three", "three_attempts")):
-                series = attempts[column] if column in attempts else pd.Series(dtype=float)
-                metrics.append(cards_season.shooter_metric(step_8, shot_value, key, series))
-            metrics.append(cards_season.free_throw_metric(step_8))
+            loaded, step6_metrics = step6_season_metrics(directory, data)
+            metrics.extend(step6_metrics)
             step6_status = {"status": "ok", "hashes": dict(loaded.hashes), "verdict_drive": loaded.payloads["verdicts"]["drive"]}
         except (cards_season.SchemaError, FileNotFoundError) as error:
             step6_status = {"status": "failed", "missing": getattr(error, "missing", [str(error)])}

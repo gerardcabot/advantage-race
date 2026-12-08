@@ -299,3 +299,16 @@ def test_a_single_cards_worker_runs_its_tasks_outside_the_parent_process_with_th
     assert single == cards_report.Runner(tmp_path / "pool", 2, lambda _: None).run(task)["hash"]["hash"]
     process = cards_report.Runner(tmp_path / "pid", 1, lambda _: None).run({"process": (race_tasks.process, "advantage race")})
     assert process["process"]["pid"] != os.getpid()
+
+
+def test_an_end_type_draws_file_recorded_relative_to_another_directory_is_found_next_to_the_step_6_outputs(tmp_path: Path) -> None:
+    outputs = tmp_path / "cache" / "value" / "outputs"
+    draws = tmp_path / "cache" / "value" / "draws" / "draws_a.npz"
+    outputs.mkdir(parents=True)
+    draws.parent.mkdir(parents=True)
+    draws.write_bytes(b"")
+    assert cards_report.end_type_draws_path(outputs, ".cache/advantage_race/value/draws/draws_a.npz") == draws
+    beside = outputs / "draws_b.npz"
+    beside.write_bytes(b"")
+    assert cards_report.end_type_draws_path(outputs, "elsewhere/draws_b.npz") == beside
+    assert cards_report.end_type_draws_path(outputs, str(draws)) == draws
