@@ -36,6 +36,12 @@ Homepage = "https://github.com/gerardcabot/advantage-race"
 Repository = "https://github.com/gerardcabot/advantage-race"
 Issues = "https://github.com/gerardcabot/advantage-race/issues"
 
+[project.optional-dependencies]
+viewer = [
+    "plotly>=6.6",
+    "streamlit>=1.56",
+]
+
 [project.scripts]
 advantage-race = "advantage_race.cli:main"
 
