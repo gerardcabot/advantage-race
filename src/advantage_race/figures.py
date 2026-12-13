@@ -59,7 +59,7 @@ INK = "#191919"
 INK_SECONDARY = "#666666"
 GRID = "#e6e6e6"
 SERIES = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac")
-FOLDED = "#9c9c9c"
+FOLDED = "#4d4d4d"
 SEQUENTIAL = ("#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e")
 BAND_ALPHA = 0.15
 OUTCOME_LABELS = {
@@ -71,6 +71,13 @@ OUTCOME_LABELS = {
     "other": "other while open",
 }
 RACE_SERIES = (RECOVERED, "shoot", "pass", "drive", "dribble")
+COLOUR_BLIND_SAFE = ("#0072b2", "#d55e00", "#009e73", "#e69f00", "#cc79a7")
+RACE_COLOURS = {**dict(zip(RACE_SERIES, COLOUR_BLIND_SAFE, strict=True)), "other": FOLDED}
+RACE_STYLES = {**dict.fromkeys(RACE_SERIES, "-"), "other": "--"}
+RACE_FOOTNOTE_SPACE = 0.09
+RACE_HEADER_SPACE = 0.14
+RACE_TITLE_TOP = 0.985
+RACE_LEGEND_TOP = 0.93
 
 
 class FigureDataError(RuntimeError):
@@ -385,15 +392,18 @@ def court_map_figure(
 def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: str, footnote: str) -> Figure:
     columns = len(panels) + (1 if layer.available else 0)
     ratios = [1.0] * len(panels) + ([0.9] if layer.available else [])
-    figure, axes = plt.subplots(1, columns, figsize=(4 * columns, 4.6), gridspec_kw={"width_ratios": ratios}, facecolor=SURFACE)
+    figure, axes = plt.subplots(
+        1, columns, figsize=(4 * columns, 4.6), gridspec_kw={"width_ratios": ratios}, facecolor=SURFACE, layout="constrained"
+    )
+    figure.get_layout_engine().set(rect=(0, RACE_FOOTNOTE_SPACE, 1, 1 - RACE_FOOTNOTE_SPACE - RACE_HEADER_SPACE))
     axes = np.atleast_1d(axes)
-    colors = {**dict(zip(RACE_SERIES, SERIES, strict=True)), "other": FOLDED}
+    colors = RACE_COLOURS
     top = max(float(table["high"].max()) for table in panels.values())
     for index, (axis, (threshold, table)) in enumerate(zip(axes, panels.items(), strict=False)):
         for outcome in (*RACE_SERIES, "other"):
             part = table[table["outcome"].eq(outcome)]
             axis.fill_between(part["time_s"], part["low"], part["high"], color=colors[outcome], alpha=BAND_ALPHA, linewidth=0)
-            axis.plot(part["time_s"], part["median"], color=colors[outcome], linewidth=2)
+            axis.plot(part["time_s"], part["median"], color=colors[outcome], linestyle=RACE_STYLES[outcome], linewidth=2)
         axis.set_ylim(0, top * 1.05)
         axis.set_xlim(0, float(table["time_s"].max()))
         axis.set_title(f"recovered = defender within {threshold:g} ft", loc="left", fontsize=9, color=INK)
@@ -421,14 +431,16 @@ def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: 
         axis.invert_yaxis()
         horizons = sorted({value.horizon for value in values})
         axis.set_xlabel(f"points, {' / '.join(horizons)} horizon (95% interval)", fontsize=9, color=INK_SECONDARY)
-        axis.set_title("value of each option (step 6, not causal)", loc="left", fontsize=9, color=INK)
+        axis.set_title("value of each option\n(step 6, not causal)", loc="left", fontsize=9, color=INK)
         _style(axis)
-    handles = [plt.Line2D([], [], color=colors[outcome], linewidth=2) for outcome in (*RACE_SERIES, "other")]
+    handles = [
+        plt.Line2D([], [], color=colors[outcome], linestyle=RACE_STYLES[outcome], linewidth=2) for outcome in (*RACE_SERIES, "other")
+    ]
     figure.legend(
         handles,
         [OUTCOME_LABELS[outcome] for outcome in (*RACE_SERIES, "other")],
         loc="upper left",
-        bbox_to_anchor=(0.01, 0.93),
+        bbox_to_anchor=(0.01, RACE_LEGEND_TOP),
         ncol=len(handles),
         fontsize=8,
         frameon=False,
@@ -437,9 +449,8 @@ def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: 
     note = footnote
     if layer.missing:
         note += f" Step 6 value layer: {', '.join(layer.missing)} not found among the step 6 outputs; that part of the layer is omitted."
-    figure.suptitle(title, x=0.01, ha="left", fontsize=12, color=INK, fontweight="bold")
+    figure.suptitle(title, x=0.01, y=RACE_TITLE_TOP, ha="left", va="top", fontsize=12, color=INK, fontweight="bold")
     figure.text(0.01, 0.01, note, fontsize=7, color=INK_SECONDARY, ha="left", va="bottom", wrap=True)
-    figure.tight_layout(rect=(0, 0.1, 1, 0.88))
     return figure
 
 

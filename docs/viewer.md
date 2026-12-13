@@ -23,7 +23,7 @@ Without model results the viewer shows the tracking, the observed gaps and the d
 
 ## Model results bundle
 
-The step 4 curve and the step 5 risks come from fits that take hours, so the viewer reads them from a small file, `viewer_results_v1.npz` (3.5 MB), instead of refitting:
+The step 4 curve and the step 5 risks come from fits that take hours, so the viewer reads them from a small file, `viewer_results_v1.npz` (3.7 MB with the step 6 outputs), instead of refitting:
 
 ```bash
 uv run advantage-race viewer-export --race-summary .cache/advantage_race/race/race_summary_7c5a88a0e181628f.json
@@ -47,7 +47,7 @@ This needs your GitHub and Streamlit accounts; nothing below has been run.
    ```bash
    gh release create viewer-results-v1 .cache/advantage_race/viewer/viewer_results_v1.npz --title "Viewer results v1" --notes "Step 4 and step 5 model output for the viewer (no tracking data)."
    ```
-   The download URL is `https://github.com/gerardcabot/advantage-race/releases/download/viewer-results-v1/viewer_results_v1.npz`. Committing the 3.5 MB file to the repository would also work; that is your call.
+   The download URL is `https://github.com/gerardcabot/advantage-race/releases/download/viewer-results-v1/viewer_results_v1.npz`. Committing the 3.7 MB file to the repository would also work; that is your call.
 3. Go to https://share.streamlit.io, sign in with GitHub, and choose **Create app** → **Deploy a public app from GitHub**. Repository `gerardcabot/advantage-race`, the branch from step 1, main file path `viewer/streamlit_app.py`.
 4. Open **Advanced settings**: choose Python 3.13 (the version the viewer was tested with) and paste the secrets:
    ```toml

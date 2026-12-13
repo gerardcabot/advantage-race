@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 
@@ -14,6 +15,14 @@ from advantage_race.race_outputs import first_event_labels
 from advantage_race.zones import fit_region_classifier
 
 QUANTILES = (0.25, 0.5, 0.75)
+COLOUR_VISION = {
+    "typical": np.eye(3),
+    "protanopia": np.array([[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]),
+    "deuteranopia": np.array([[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]),
+    "tritanopia": np.array([[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]]),
+}
+SRGB_TO_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+MIN_DELTA_E = 10.0
 
 
 def court_row(zone: str, n: int, quantile: float, half_life: float, attractor: float) -> dict[str, object]:
@@ -281,3 +290,60 @@ def test_cli_accepts_the_figures_command() -> None:
     assert arguments.command == "figures"
     assert arguments.value_dir is None
     assert arguments.output_dir == Path("out")
+
+
+def linear_rgb(colour: str) -> np.ndarray:
+    channels = np.array([int(colour[index : index + 2], 16) / 255 for index in (1, 3, 5)])
+    return np.where(channels <= 0.04045, channels / 12.92, ((channels + 0.055) / 1.055) ** 2.4)
+
+
+def cielab(linear: np.ndarray) -> np.ndarray:
+    ratio = SRGB_TO_XYZ @ np.clip(linear, 0, 1) / SRGB_TO_XYZ.sum(axis=1)
+    f = np.where(ratio > (6 / 29) ** 3, np.cbrt(ratio), ratio / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+def race_panels() -> dict[float, pd.DataFrame]:
+    curves = synthetic_curves()
+    curves["nuts"]["first_event|4|population|q0.5"] = curves["nuts"]["first_event|3.5|population|q0.5"]
+    return {threshold: figures.race_curve_table(curves, threshold, "population|q0.5", 0.1) for threshold in (3.5, 4.0, 6.0)}
+
+
+def court_figure() -> object:
+    table = figures.court_map_table(closing_summary())
+    frontcourt = labelled()[labelled()["region"].ne("backcourt")]
+    us, vs, labels = figures.zone_raster(fit_region_classifier(frontcourt), 1.0)
+    return figures.court_map_figure(table, us, vs, figures.smoothed_labels(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
+
+
+def test_race_colours_stay_apart_for_every_colour_vision_type() -> None:
+    colours = [figures.RACE_COLOURS[outcome] for outcome in (*figures.RACE_SERIES, "other")]
+    for name, simulation in COLOUR_VISION.items():
+        for first, second in itertools.combinations(colours, 2):
+            distance = float(np.linalg.norm(cielab(simulation @ linear_rgb(first)) - cielab(simulation @ linear_rgb(second))))
+            assert distance >= MIN_DELTA_E, f"{first} and {second} under {name}: delta E {distance:.1f}"
+
+
+def test_everything_drawn_in_both_figures_stays_inside_the_canvas(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    for figure in (court_figure(), figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")):
+        figure.canvas.draw()
+        drawn = figure.get_tightbbox(figure.canvas.get_renderer())
+        canvas = figure.bbox_inches
+        tolerance = 1 / figure.dpi
+        assert drawn.x0 >= canvas.x0 - tolerance and drawn.x1 <= canvas.x1 + tolerance
+        assert drawn.y0 >= canvas.y0 - tolerance and drawn.y1 <= canvas.y1 + tolerance
+        figures.plt.close(figure)
+
+
+def test_race_legend_and_panels_sit_below_the_title(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    title = next(text for text in figure.texts if text.get_text() == "title").get_window_extent(renderer)
+    legend = figure.legends[0].get_window_extent(renderer)
+    assert legend.y1 <= title.y0
+    for axis in figure.axes:
+        assert axis.get_tightbbox(renderer).y1 <= legend.y0
+    figures.plt.close(figure)
