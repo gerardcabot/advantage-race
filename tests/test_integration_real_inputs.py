@@ -108,3 +108,16 @@ def test_step_8_builds_its_real_data_and_reads_every_step_6_season_metric(game_i
     assert len(cards_season.catch_and_shoot_net(data.season_shots, data.shots)["table"]) > 0
     _, metrics = cards_report.step6_season_metrics(STEP6_OUTPUTS, data)
     assert len({metric.id for metric in metrics}) == 6
+
+
+STEP7_OUTPUTS = CACHE_DIR / "hesitation" / "outputs"
+
+
+def test_step_8_reads_every_step_7_key_from_the_real_step_7_outputs() -> None:
+    require(STEP7_OUTPUTS)
+    loaded = cards_season.load_step7(STEP7_OUTPUTS, False)
+    assert set(loaded.payloads) == set(cards_season.STEP7_REQUIRED)
+    footer = cards_season.league_footer(loaded)
+    assert footer["status"] == "ok"
+    assert isinstance(footer["sentence"], str)
+    assert footer["overlay"] == (footer["curve"] is not None)
