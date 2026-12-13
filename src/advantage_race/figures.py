@@ -13,11 +13,15 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.text import Text
 from scipy.ndimage import gaussian_filter
 
 from advantage_race import closing_report, race_report
+from advantage_race.closing_model import COVERAGE
 from advantage_race.race_data import BACKCOURT, CAUSES, RECOVERED
 from advantage_race.race_outputs import first_event_labels
 from advantage_race.zones import RegionClassifier, fit_region_classifier, labelled_points
@@ -52,6 +56,10 @@ BACKBOARD_FROM_ENDLINE_M = 1.20
 BACKBOARD_WIDTH_M = 1.80
 RING_INSIDE_DIAMETER_M = 0.45
 FAR = "far"
+HOOP = ("ring", "backboard")
+BOUNDARY = "boundary"
+SEAM_WIDTH = 0.3
+LABEL_INSET_PT = 4.0
 MUTED = "#efefef"
 DPI = 200
 SURFACE = "#ffffff"
@@ -139,7 +147,7 @@ def court_lines() -> dict[str, np.ndarray]:
     backboard = metres(BACKBOARD_FROM_ENDLINE_M)
     backboard_half = metres(BACKBOARD_WIDTH_M) / 2
     return {
-        "boundary": np.array([[-width, length], [-width, 0.0], [width, 0.0], [width, length], [-width, length]]),
+        BOUNDARY: np.array([[-width, length], [-width, 0.0], [width, 0.0], [width, length], [-width, length]]),
         "restricted_area": np.array([[-key_width, 0.0], [-key_width, free_throw], [key_width, free_throw], [key_width, 0.0]]),
         "free_throw_line": np.array([[-half_line, free_throw], [half_line, free_throw]]),
         "free_throw_semicircle": arc(metres(SEMICIRCLE_RADIUS_M), free_throw, 0.0, np.pi),
@@ -165,9 +173,14 @@ def zone_raster(classifier: RegionClassifier, step: float) -> tuple[np.ndarray, 
     return us, vs, labels
 
 
-def smoothed_labels(labels: np.ndarray, sigma_cells: float) -> np.ndarray:
+def zone_weights(labels: np.ndarray, sigma_cells: float) -> tuple[np.ndarray, np.ndarray]:
     zones = np.array(sorted({str(label) for label in labels.ravel()}), dtype=object)
     weights = np.stack([gaussian_filter((labels == zone).astype(float), sigma_cells, mode="nearest") for zone in zones])
+    return zones, weights
+
+
+def smoothed_labels(labels: np.ndarray, sigma_cells: float) -> np.ndarray:
+    zones, weights = zone_weights(labels, sigma_cells)
     return zones[np.argmax(weights, axis=0)]
 
 
@@ -220,6 +233,7 @@ class OptionValue:
 class ValueLayer:
     values: tuple[OptionValue, ...]
     missing: tuple[str, ...]
+    causal: bool = False
 
     @property
     def available(self) -> bool:
@@ -281,14 +295,16 @@ READERS: dict[str, Callable[[Mapping[str, Any]], list[OptionValue]]] = {
 def read_value_layer(directory: Path) -> ValueLayer:
     values: list[OptionValue] = []
     missing: list[str] = []
+    causal = False
     for name in VALUE_FILES:
         output = _read_output(directory, name)
         found = [] if output is None else READERS[name](output)
         if found:
             values.extend(found)
+            causal = causal or bool(output.get("causal"))
         else:
             missing.append(name)
-    return ValueLayer(tuple(values), tuple(missing))
+    return ValueLayer(tuple(values), tuple(missing), causal)
 
 
 def _style(axis: plt.Axes) -> None:
@@ -301,9 +317,17 @@ def _style(axis: plt.Axes) -> None:
     axis.set_axisbelow(True)
 
 
-def draw_court(axis: plt.Axes) -> None:
+def draw_court(axis: plt.Axes) -> dict[str, Line2D]:
+    drawn = {}
     for name, line in court_lines().items():
-        axis.plot(line[:, 0], line[:, 1], color=INK if name in ("ring", "backboard") else SURFACE, linewidth=1.4, solid_capstyle="butt")
+        (drawn[name],) = axis.plot(
+            line[:, 0],
+            line[:, 1],
+            color=INK if name in HOOP else SURFACE,
+            linewidth=1.4,
+            solid_capstyle="butt",
+            clip_on=name != BOUNDARY,
+        )
     axis.set_xlim(-HALF_WIDTH_FT, HALF_WIDTH_FT)
     axis.set_ylim(0, HALF_LENGTH_FT)
     axis.set_aspect("equal")
@@ -311,6 +335,53 @@ def draw_court(axis: plt.Axes) -> None:
     axis.set_yticks([])
     for spine in axis.spines.values():
         spine.set_visible(False)
+    return drawn
+
+
+def attractor_scale(attractors: Mapping[str, float]) -> ScalarMappable:
+    values = list(attractors.values())
+    colormap = LinearSegmentedColormap.from_list("sequential", SEQUENTIAL)
+    return ScalarMappable(Normalize(min(values), max(values)), colormap)
+
+
+def zone_colours(attractors: Mapping[str, float]) -> dict[str, tuple[float, float, float, float]]:
+    scale = attractor_scale(attractors)
+    return {zone: tuple(scale.to_rgba(value)) for zone, value in attractors.items()}
+
+
+def fill_zones(axis: plt.Axes, us: np.ndarray, vs: np.ndarray, zones: np.ndarray, weights: np.ndarray, colours: Mapping[str, Any]) -> None:
+    for index, zone in enumerate(zones):
+        if zone not in colours:
+            continue
+        others = np.delete(weights, index, axis=0)
+        margin = weights[index] - (others.max(axis=0) if len(others) else 0.0)
+        if margin.max() <= 0:
+            continue
+        filled = axis.contourf(us, vs, margin, levels=[0.0, float(margin.max()) + 1.0], colors=[colours[zone]])
+        filled.set_edgecolor(colours[zone])
+        filled.set_linewidth(SEAM_WIDTH)
+
+
+def keep_labels_clear(axis: plt.Axes, labels: Sequence[Text], obstacles: Sequence[Line2D]) -> None:
+    figure = axis.get_figure()
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    inset = LABEL_INSET_PT * figure.dpi / 72
+    frame = axis.get_window_extent(renderer).padded(-inset)
+    blocked = [obstacle.get_window_extent(renderer).padded(inset) for obstacle in obstacles]
+    for label in labels:
+        box = label.get_bbox_patch().get_window_extent(renderer)
+        dx = max(frame.x0 - box.x0, 0.0) + min(frame.x1 - box.x1, 0.0)
+        dy = max(frame.y0 - box.y0, 0.0) + min(frame.y1 - box.y1, 0.0)
+        box = box.translated(dx, dy)
+        for _ in obstacles:
+            hit = next((part for part in blocked if box.overlaps(part)), None)
+            if hit is None:
+                break
+            dy += hit.y1 - box.y0
+            box = box.translated(0.0, hit.y1 - box.y0)
+        x, y = axis.transData.transform(label.get_position())
+        label.set_position(axis.transData.inverted().transform((x + dx, y + dy)))
 
 
 def zone_label(zone: str, row: pd.Series) -> str:
@@ -334,19 +405,27 @@ def openness_envelope(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def court_map_figure(
-    table: pd.DataFrame, us: np.ndarray, vs: np.ndarray, labels: np.ndarray, anchors: pd.DataFrame, title: str, footnote: str
+    table: pd.DataFrame,
+    us: np.ndarray,
+    vs: np.ndarray,
+    zones: np.ndarray,
+    weights: np.ndarray,
+    anchors: pd.DataFrame,
+    title: str,
+    footnote: str,
 ) -> Figure:
     median = table[table["openness_quantile"].eq(OPENNESS_MEDIAN)].set_index("zone")
     figure, (court, slopes) = plt.subplots(1, 2, figsize=(11, 6), gridspec_kw={"width_ratios": [1.1, 1]}, facecolor=SURFACE)
-    coloured = median.drop(index=FAR, errors="ignore")
-    attractor = np.vectorize(lambda zone: coloured["attractor_ft_median"].get(zone, np.nan), otypes=[float])(labels)
-    colormap = LinearSegmentedColormap.from_list("sequential", SEQUENTIAL).with_extremes(bad=MUTED)
-    image = court.pcolormesh(us, vs, np.ma.masked_invalid(attractor), cmap=colormap, shading="nearest", rasterized=True)
-    draw_court(court)
+    coloured = median.drop(index=FAR, errors="ignore")["attractor_ft_median"]
+    attractors = {str(zone): float(coloured[zone]) for zone in zones if zone in coloured.index}
+    court.set_facecolor(MUTED)
+    fill_zones(court, us, vs, zones, weights, zone_colours(attractors))
+    lines = draw_court(court)
+    labels = []
     for zone, row in median.iterrows():
         if zone not in anchors.index:
             continue
-        court.text(
+        label = court.text(
             anchors.loc[zone, "u"],
             anchors.loc[zone, "v"],
             zone_label(str(zone), row),
@@ -356,8 +435,9 @@ def court_map_figure(
             color=INK,
             bbox={"boxstyle": "round,pad=0.15", "facecolor": SURFACE, "edgecolor": "none", "alpha": 0.8},
         )
+        labels.append(label)
     court.set_title("a  Fill: gap the defender settles at. Label: half-life", loc="left", fontsize=10, color=INK)
-    bar = figure.colorbar(image, ax=court, orientation="horizontal", fraction=0.045, pad=0.02)
+    bar = figure.colorbar(attractor_scale(attractors), ax=court, orientation="horizontal", fraction=0.045, pad=0.02)
     bar.set_label("attractor, ft (median gap at the catch)", fontsize=8, color=INK_SECONDARY)
     bar.ax.tick_params(labelsize=8, colors=INK_SECONDARY)
     envelope = openness_envelope(table)
@@ -375,7 +455,7 @@ def court_map_figure(
     slopes.text(
         positions[-1],
         envelope["low"].iloc[0],
-        f"{zones} zones, one line each\nband: span of their 95% intervals",
+        f"{zones} zones, one line each\nband: span of their {COVERAGE:.0%} intervals",
         fontsize=8,
         color=INK,
         ha="right",
@@ -386,6 +466,7 @@ def court_map_figure(
     figure.suptitle(title, x=0.01, ha="left", fontsize=12, color=INK, fontweight="bold")
     figure.text(0.01, 0.01, footnote, fontsize=7, color=INK_SECONDARY, ha="left", va="bottom", wrap=True)
     figure.tight_layout(rect=(0, 0.05, 1, 0.97))
+    keep_labels_clear(court, labels, [lines[name] for name in HOOP])
     return figure
 
 
@@ -409,7 +490,7 @@ def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: 
         axis.set_title(f"recovered = defender within {threshold:g} ft", loc="left", fontsize=9, color=INK)
         axis.set_xlabel("time after the catch, s", fontsize=9, color=INK_SECONDARY)
         if index == 0:
-            axis.set_ylabel("cumulative probability (95% interval)", fontsize=9, color=INK_SECONDARY)
+            axis.set_ylabel(f"cumulative probability ({COVERAGE:.0%} interval)", fontsize=9, color=INK_SECONDARY)
         else:
             axis.tick_params(labelleft=False)
         _style(axis)
@@ -430,8 +511,8 @@ def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: 
         axis.set_yticklabels([value.option for value in values], fontsize=8)
         axis.invert_yaxis()
         horizons = sorted({value.horizon for value in values})
-        axis.set_xlabel(f"points, {' / '.join(horizons)} horizon (95% interval)", fontsize=9, color=INK_SECONDARY)
-        axis.set_title("value of each option\n(step 6, not causal)", loc="left", fontsize=9, color=INK)
+        axis.set_xlabel(f"points, {' / '.join(horizons)} horizon ({COVERAGE:.0%} interval)", fontsize=9, color=INK_SECONDARY)
+        axis.set_title(f"value of each option\n(step 6{'' if layer.causal else ', not causal'})", loc="left", fontsize=9, color=INK)
         _style(axis)
     handles = [
         plt.Line2D([], [], color=colors[outcome], linestyle=RACE_STYLES[outcome], linewidth=2) for outcome in (*RACE_SERIES, "other")
@@ -502,7 +583,8 @@ def court_footnote(summary: Mapping[str, Any], table: pd.DataFrame, drawn: Seque
 
 def race_footnote(summary: Mapping[str, Any], path: Path, context: Mapping[str, Any]) -> str:
     return (
-        f"Step 5 illness-death curves, NUTS, new-game 95% intervals; code {summary['code']}, source {path.name} and its curves file. "
+        f"Step 5 illness-death curves, NUTS, new-game {COVERAGE:.0%} intervals; code {summary['code']}, "
+        f"source {path.name} and its curves file. "
         f"Population context, gap at the catch "
         f"{context['gap_ft']:.1f} ft (median), other catch covariates at their means. Share of all catches in that context; the rest "
         "decided at the catch or is still open. Recovered = first keyframe with the closest defender within the threshold; thresholds "
@@ -523,7 +605,7 @@ def make_figures(cache_dir: Path, output_dir: Path, value_dir: Path, event_table
             table,
             us,
             vs,
-            smoothed_labels(labels, SMOOTHING_FT / RASTER_STEP_FT),
+            *zone_weights(labels, SMOOTHING_FT / RASTER_STEP_FT),
             zone_anchors(frontcourt),
             "No zone effect on how fast defenders close is detected; where they settle varies by zone",
             court_footnote(closing, table, zones),

@@ -22,7 +22,7 @@ Limitations to state next to it:
 - Size and shape of the curve are not pinned down (D52, gate bullet): levels depend on the curve family; only within-family zone contrasts are shown. The primary was chosen by the pre-declared rule (only family with all fits converged), not because it predicts best (`free_damping` scores 1412.7, se 42.6, higher out of sample).
 - No family passes the posterior predictive check (section "Posterior predictive check by eventual length").
 - Ten games; zones with few catches (corner twos 30-31, `ra` 49) have wide intervals. Backcourt (4 catches) is in panel b but not drawn on the map.
-- The zone outlines are the nearest-neighbour regions of the events' own region labels (D33), pooled over the cached games, on a 0.25 ft grid and smoothed for display (Gaussian weight per zone, sd 1 ft, largest weight wins); the provider publishes no geometric zone definition, so the borders are approximate. They are a drawing aid, not court markings.
+- The zone outlines are the nearest-neighbour regions of the events' own region labels (D33), pooled over the cached games, on a 0.25 ft grid and smoothed for display (Gaussian weight per zone, sd 1 ft, largest weight wins; each zone is filled as the vector contour where its weight equals the largest other weight, so the borders are smooth curves, not grid cells); the provider publishes no geometric zone definition, so the borders are approximate. They are a drawing aid, not court markings.
 
 Drawing (figure 1):
 - Court lines are FIBA's (`research/court_dimensions_fiba.md`: Official Basketball Rules 2024 Art. 2; backboard and ring from Basketball Equipment 2026, the 2024 equipment file was unreachable). The FIBA basket (1.575 m from the endline) lands at x = -40.76 ft in the data frame, against -40.75 ft estimated from the shots (D8).
@@ -66,4 +66,6 @@ The plotted values are in `figure2_values.csv`. When a file is missing the figur
 ## Presentation
 
 - Race series use the Okabe-Ito palette; "other while open" is dark grey and dashed. `tests/test_figures.py` checks that every pair of series colours stays at least 10 CIELAB ΔE apart under simulated protanopia, deuteranopia and tritanopia (Machado et al. 2009, severity 1). The figure 1 fill is a single-hue sequential blue scale.
+- Figure 1 zone labels are moved, after layout, to stay inside the court panel and off the ring and backboard; tests check both, and that the fill is vector shapes coloured by each zone's attractor.
+- Interval levels in the labels come from the shared coverage constant, and the value panel says "not causal" only when every step 6 output it reads has `causal = false`.
 - Figure 2 uses matplotlib's constrained layout with fixed space for the title, legend and footnote; tests check that nothing drawn leaves the canvas and that the legend and panels sit below the title.

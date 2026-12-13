@@ -7,6 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.collections import QuadMesh
+from matplotlib.colors import to_hex
+from matplotlib.image import AxesImage
+from matplotlib.text import Text
 
 from advantage_race import figures
 from advantage_race.cli import build_parser
@@ -23,6 +27,7 @@ COLOUR_VISION = {
 }
 SRGB_TO_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
 MIN_DELTA_E = 10.0
+EDGE_ATTRACTORS = {"ra": 3.8, "left corner": 3.5, "right corner": 3.6, "key": 3.1}
 
 
 def court_row(zone: str, n: int, quantile: float, half_life: float, attractor: float) -> dict[str, object]:
@@ -274,7 +279,7 @@ def test_both_figures_render_and_save_png_and_svg(tmp_path: Path) -> None:
     points = labelled()
     frontcourt = points[points["region"].ne("backcourt")]
     us, vs, labels = figures.zone_raster(fit_region_classifier(frontcourt), 1.0)
-    court = figures.court_map_figure(table, us, vs, figures.smoothed_labels(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
+    court = figures.court_map_figure(table, us, vs, *figures.zone_weights(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
     written = figures.save(court, tmp_path, "court")
     curves = synthetic_curves()
     panels = {threshold: figures.race_curve_table(curves, threshold, "population|q0.5", 0.1) for threshold in (3.5, 6.0)}
@@ -313,7 +318,7 @@ def court_figure() -> object:
     table = figures.court_map_table(closing_summary())
     frontcourt = labelled()[labelled()["region"].ne("backcourt")]
     us, vs, labels = figures.zone_raster(fit_region_classifier(frontcourt), 1.0)
-    return figures.court_map_figure(table, us, vs, figures.smoothed_labels(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
+    return figures.court_map_figure(table, us, vs, *figures.zone_weights(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
 
 
 def test_race_colours_stay_apart_for_every_colour_vision_type() -> None:
@@ -346,4 +351,115 @@ def test_race_legend_and_panels_sit_below_the_title(tmp_path: Path) -> None:
     assert legend.y1 <= title.y0
     for axis in figure.axes:
         assert axis.get_tightbbox(renderer).y1 <= legend.y0
+    figures.plt.close(figure)
+
+
+def edge_points() -> pd.DataFrame:
+    corner_x = -figures.HALF_LENGTH_FT + 2.0
+    return pd.DataFrame(
+        {
+            "x": [-40.75, -40.5, corner_x, corner_x + 1, corner_x, corner_x + 1, -20.0, -15.0, -30.0, -35.0],
+            "y": [0.0, 0.3, -24.4, -24.0, 24.4, 24.0, 0.0, 10.0, -10.0, 8.0],
+            "region": ["ra", "ra", "left corner", "left corner", "right corner", "right corner", "far", "far", "key", "key"],
+        }
+    )
+
+
+def edge_court_figure() -> object:
+    rows = [court_row(zone, 10, q, 0.55, attractor) for zone, attractor in {**EDGE_ATTRACTORS, "far": 5.0}.items() for q in QUANTILES]
+    table = figures.court_map_table({**closing_summary(), "primary": {"court_map": rows}})
+    points = edge_points()
+    us, vs, labels = figures.zone_raster(fit_region_classifier(points), figures.RASTER_STEP_FT)
+    zones, weights = figures.zone_weights(labels, figures.SMOOTHING_FT / figures.RASTER_STEP_FT)
+    return figures.court_map_figure(table, us, vs, zones, weights, figures.zone_anchors(points), "title", "note")
+
+
+def zone_texts(axis: object) -> list[Text]:
+    return [text for text in axis.texts if text.get_text().endswith(" s")]
+
+
+def test_court_fill_is_drawn_as_smooth_vector_shapes_not_a_pixel_grid() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    assert not [artist for artist in court.get_children() if isinstance(artist, (QuadMesh, AxesImage))]
+    fills = [collection for collection in court.collections if len(collection.get_paths()) and collection.get_facecolor().size]
+    assert fills
+    figures.plt.close(figure)
+
+
+def test_court_fill_colour_of_each_zone_is_its_attractor() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    expected = {to_hex(colour) for colour in figures.zone_colours(EDGE_ATTRACTORS).values()}
+    drawn = {to_hex(collection.get_facecolor()[0]) for collection in court.collections if collection.get_facecolor().size}
+    assert expected <= drawn
+    figures.plt.close(figure)
+
+
+def test_court_zone_labels_stay_inside_the_court_panel() -> None:
+    figure = edge_court_figure()
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    court = figure.axes[0]
+    frame = court.get_window_extent(renderer)
+    texts = zone_texts(court)
+    assert len(texts) == 5
+    for text in texts:
+        box = text.get_bbox_patch().get_window_extent(renderer)
+        assert frame.x0 <= box.x0 and box.x1 <= frame.x1, text.get_text()
+        assert frame.y0 <= box.y0 and box.y1 <= frame.y1, text.get_text()
+    figures.plt.close(figure)
+
+
+def test_court_zone_labels_leave_the_hoop_and_backboard_visible() -> None:
+    figure = edge_court_figure()
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    court = figure.axes[0]
+    hoop = [line.get_window_extent(renderer) for line in court.lines if line.get_color() == figures.INK]
+    assert len(hoop) == 2
+    for text in zone_texts(court):
+        box = text.get_bbox_patch().get_window_extent(renderer)
+        assert not any(box.overlaps(part) for part in hoop), text.get_text()
+    figures.plt.close(figure)
+
+
+def test_court_boundary_is_drawn_in_full_over_the_fill_edge() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    boundary = [line for line in court.lines if len(line.get_xdata()) == len(figures.court_lines()["boundary"])]
+    assert len(boundary) == 1
+    assert not boundary[0].get_clip_on()
+    figures.plt.close(figure)
+
+
+def axis_texts(figure: object) -> str:
+    parts = [
+        [axis.get_title(loc="left"), axis.get_xlabel(), axis.get_ylabel(), *(text.get_text() for text in axis.texts)]
+        for axis in figure.axes
+    ]
+    return " ".join(itertools.chain.from_iterable(parts))
+
+
+def test_interval_level_in_the_labels_comes_from_the_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(figures, "COVERAGE", 0.9)
+    value_outputs(tmp_path)
+    race = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    court = court_figure()
+    for figure in (race, court):
+        labels = axis_texts(figure)
+        assert "90%" in labels
+        assert "95%" not in labels
+        figures.plt.close(figure)
+
+
+def test_value_panel_says_not_causal_only_when_every_output_says_so(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    assert "not causal" in axis_texts(figure)
+    figures.plt.close(figure)
+    drive = json.loads((tmp_path / "drive_value.json").read_text())
+    (tmp_path / "drive_value.json").write_text(json.dumps({**drive, "causal": True}))
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    assert "not causal" not in axis_texts(figure)
     figures.plt.close(figure)
