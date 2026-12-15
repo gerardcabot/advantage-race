@@ -45,13 +45,13 @@ This needs your GitHub and Streamlit accounts; nothing below has been run.
 1. Merge the viewer into the branch you want to deploy and push it.
 2. Export the bundle (above) and publish it where it can be downloaded without authentication. Recommended: a GitHub release asset of the public repository, which keeps model output out of the git history:
    ```bash
-   gh release create viewer-results-v1 .cache/advantage_race/viewer/viewer_results_v1.npz --title "Viewer results v1" --notes "Step 4 and step 5 model output for the viewer (no tracking data)."
+   gh release create v1.0.0 .cache/advantage_race/viewer/viewer_results_v1.npz --title "Advantage race v1.0.0" --notes "Model output for the viewer (no tracking data)."
    ```
-   The download URL is `https://github.com/gerardcabot/advantage-race/releases/download/viewer-results-v1/viewer_results_v1.npz`. Committing the 3.7 MB file to the repository would also work; that is your call.
+   The download URL is `https://github.com/gerardcabot/advantage-race/releases/download/v1.0.0/viewer_results_v1.npz`. Committing the 3.7 MB file to the repository would also work; that is your call.
 3. Go to https://share.streamlit.io, sign in with GitHub, and choose **Create app** → **Deploy a public app from GitHub**. Repository `gerardcabot/advantage-race`, the branch from step 1, main file path `viewer/streamlit_app.py`.
 4. Open **Advanced settings**: choose Python 3.13 (the version the viewer was tested with) and paste the secrets:
    ```toml
-   ADVANTAGE_RACE_RESULTS_URL = "https://github.com/gerardcabot/advantage-race/releases/download/viewer-results-v1/viewer_results_v1.npz"
+   ADVANTAGE_RACE_RESULTS_URL = "https://github.com/gerardcabot/advantage-race/releases/download/v1.0.0/viewer_results_v1.npz"
    ADVANTAGE_RACE_RESULTS_SHA256 = "<the sha256 printed by viewer-export>"
    ```
 5. Deploy. The platform installs `viewer/requirements.txt` (it reads the dependency file next to the entry point before the repository root, so the root `uv.lock` with JAX and NumPyro is not installed); the entry point puts `src/` on the import path, so the package is not installed either. The first visit downloads and builds the selected game.
