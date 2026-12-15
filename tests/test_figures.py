@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.collections import QuadMesh
+from matplotlib.colors import to_hex
+from matplotlib.image import AxesImage
+from matplotlib.text import Text
 
 from advantage_race import figures
 from advantage_race.cli import build_parser
@@ -14,6 +19,15 @@ from advantage_race.race_outputs import first_event_labels
 from advantage_race.zones import fit_region_classifier
 
 QUANTILES = (0.25, 0.5, 0.75)
+COLOUR_VISION = {
+    "typical": np.eye(3),
+    "protanopia": np.array([[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]),
+    "deuteranopia": np.array([[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]),
+    "tritanopia": np.array([[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]]),
+}
+SRGB_TO_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+MIN_DELTA_E = 10.0
+EDGE_ATTRACTORS = {"ra": 3.8, "left corner": 3.5, "right corner": 3.6, "key": 3.1}
 
 
 def court_row(zone: str, n: int, quantile: float, half_life: float, attractor: float) -> dict[str, object]:
@@ -265,7 +279,7 @@ def test_both_figures_render_and_save_png_and_svg(tmp_path: Path) -> None:
     points = labelled()
     frontcourt = points[points["region"].ne("backcourt")]
     us, vs, labels = figures.zone_raster(fit_region_classifier(frontcourt), 1.0)
-    court = figures.court_map_figure(table, us, vs, figures.smoothed_labels(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
+    court = figures.court_map_figure(table, us, vs, *figures.zone_weights(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
     written = figures.save(court, tmp_path, "court")
     curves = synthetic_curves()
     panels = {threshold: figures.race_curve_table(curves, threshold, "population|q0.5", 0.1) for threshold in (3.5, 6.0)}
@@ -281,3 +295,171 @@ def test_cli_accepts_the_figures_command() -> None:
     assert arguments.command == "figures"
     assert arguments.value_dir is None
     assert arguments.output_dir == Path("out")
+
+
+def linear_rgb(colour: str) -> np.ndarray:
+    channels = np.array([int(colour[index : index + 2], 16) / 255 for index in (1, 3, 5)])
+    return np.where(channels <= 0.04045, channels / 12.92, ((channels + 0.055) / 1.055) ** 2.4)
+
+
+def cielab(linear: np.ndarray) -> np.ndarray:
+    ratio = SRGB_TO_XYZ @ np.clip(linear, 0, 1) / SRGB_TO_XYZ.sum(axis=1)
+    f = np.where(ratio > (6 / 29) ** 3, np.cbrt(ratio), ratio / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+def race_panels() -> dict[float, pd.DataFrame]:
+    curves = synthetic_curves()
+    curves["nuts"]["first_event|4|population|q0.5"] = curves["nuts"]["first_event|3.5|population|q0.5"]
+    return {threshold: figures.race_curve_table(curves, threshold, "population|q0.5", 0.1) for threshold in (3.5, 4.0, 6.0)}
+
+
+def court_figure() -> object:
+    table = figures.court_map_table(closing_summary())
+    frontcourt = labelled()[labelled()["region"].ne("backcourt")]
+    us, vs, labels = figures.zone_raster(fit_region_classifier(frontcourt), 1.0)
+    return figures.court_map_figure(table, us, vs, *figures.zone_weights(labels, 1.0), figures.zone_anchors(frontcourt), "title", "note")
+
+
+def test_race_colours_stay_apart_for_every_colour_vision_type() -> None:
+    colours = [figures.RACE_COLOURS[outcome] for outcome in (*figures.RACE_SERIES, "other")]
+    for name, simulation in COLOUR_VISION.items():
+        for first, second in itertools.combinations(colours, 2):
+            distance = float(np.linalg.norm(cielab(simulation @ linear_rgb(first)) - cielab(simulation @ linear_rgb(second))))
+            assert distance >= MIN_DELTA_E, f"{first} and {second} under {name}: delta E {distance:.1f}"
+
+
+def test_everything_drawn_in_both_figures_stays_inside_the_canvas(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    for figure in (court_figure(), figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")):
+        figure.canvas.draw()
+        drawn = figure.get_tightbbox(figure.canvas.get_renderer())
+        canvas = figure.bbox_inches
+        tolerance = 1 / figure.dpi
+        assert drawn.x0 >= canvas.x0 - tolerance and drawn.x1 <= canvas.x1 + tolerance
+        assert drawn.y0 >= canvas.y0 - tolerance and drawn.y1 <= canvas.y1 + tolerance
+        figures.plt.close(figure)
+
+
+def test_race_legend_and_panels_sit_below_the_title(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    title = next(text for text in figure.texts if text.get_text() == "title").get_window_extent(renderer)
+    legend = figure.legends[0].get_window_extent(renderer)
+    assert legend.y1 <= title.y0
+    for axis in figure.axes:
+        assert axis.get_tightbbox(renderer).y1 <= legend.y0
+    figures.plt.close(figure)
+
+
+def edge_points() -> pd.DataFrame:
+    corner_x = -figures.HALF_LENGTH_FT + 2.0
+    return pd.DataFrame(
+        {
+            "x": [-40.75, -40.5, corner_x, corner_x + 1, corner_x, corner_x + 1, -20.0, -15.0, -30.0, -35.0],
+            "y": [0.0, 0.3, -24.4, -24.0, 24.4, 24.0, 0.0, 10.0, -10.0, 8.0],
+            "region": ["ra", "ra", "left corner", "left corner", "right corner", "right corner", "far", "far", "key", "key"],
+        }
+    )
+
+
+def edge_court_figure() -> object:
+    rows = [court_row(zone, 10, q, 0.55, attractor) for zone, attractor in {**EDGE_ATTRACTORS, "far": 5.0}.items() for q in QUANTILES]
+    table = figures.court_map_table({**closing_summary(), "primary": {"court_map": rows}})
+    points = edge_points()
+    us, vs, labels = figures.zone_raster(fit_region_classifier(points), figures.RASTER_STEP_FT)
+    zones, weights = figures.zone_weights(labels, figures.SMOOTHING_FT / figures.RASTER_STEP_FT)
+    return figures.court_map_figure(table, us, vs, zones, weights, figures.zone_anchors(points), "title", "note")
+
+
+def zone_texts(axis: object) -> list[Text]:
+    return [text for text in axis.texts if text.get_text().endswith(" s")]
+
+
+def test_court_fill_is_drawn_as_smooth_vector_shapes_not_a_pixel_grid() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    assert not [artist for artist in court.get_children() if isinstance(artist, (QuadMesh, AxesImage))]
+    fills = [collection for collection in court.collections if len(collection.get_paths()) and collection.get_facecolor().size]
+    assert fills
+    figures.plt.close(figure)
+
+
+def test_court_fill_colour_of_each_zone_is_its_attractor() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    expected = {to_hex(colour) for colour in figures.zone_colours(EDGE_ATTRACTORS).values()}
+    drawn = {to_hex(collection.get_facecolor()[0]) for collection in court.collections if collection.get_facecolor().size}
+    assert expected <= drawn
+    figures.plt.close(figure)
+
+
+def test_court_zone_labels_stay_inside_the_court_panel() -> None:
+    figure = edge_court_figure()
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    court = figure.axes[0]
+    frame = court.get_window_extent(renderer)
+    texts = zone_texts(court)
+    assert len(texts) == 5
+    for text in texts:
+        box = text.get_bbox_patch().get_window_extent(renderer)
+        assert frame.x0 <= box.x0 and box.x1 <= frame.x1, text.get_text()
+        assert frame.y0 <= box.y0 and box.y1 <= frame.y1, text.get_text()
+    figures.plt.close(figure)
+
+
+def test_court_zone_labels_leave_the_hoop_and_backboard_visible() -> None:
+    figure = edge_court_figure()
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    court = figure.axes[0]
+    hoop = [line.get_window_extent(renderer) for line in court.lines if line.get_color() == figures.INK]
+    assert len(hoop) == 2
+    for text in zone_texts(court):
+        box = text.get_bbox_patch().get_window_extent(renderer)
+        assert not any(box.overlaps(part) for part in hoop), text.get_text()
+    figures.plt.close(figure)
+
+
+def test_court_boundary_is_drawn_in_full_over_the_fill_edge() -> None:
+    figure = edge_court_figure()
+    court = figure.axes[0]
+    boundary = [line for line in court.lines if len(line.get_xdata()) == len(figures.court_lines()["boundary"])]
+    assert len(boundary) == 1
+    assert not boundary[0].get_clip_on()
+    figures.plt.close(figure)
+
+
+def axis_texts(figure: object) -> str:
+    parts = [
+        [axis.get_title(loc="left"), axis.get_xlabel(), axis.get_ylabel(), *(text.get_text() for text in axis.texts)]
+        for axis in figure.axes
+    ]
+    return " ".join(itertools.chain.from_iterable(parts))
+
+
+def test_interval_level_in_the_labels_comes_from_the_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(figures, "COVERAGE", 0.9)
+    value_outputs(tmp_path)
+    race = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    court = court_figure()
+    for figure in (race, court):
+        labels = axis_texts(figure)
+        assert "90%" in labels
+        assert "95%" not in labels
+        figures.plt.close(figure)
+
+
+def test_value_panel_says_not_causal_only_when_every_output_says_so(tmp_path: Path) -> None:
+    value_outputs(tmp_path)
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    assert "not causal" in axis_texts(figure)
+    figures.plt.close(figure)
+    drive = json.loads((tmp_path / "drive_value.json").read_text())
+    (tmp_path / "drive_value.json").write_text(json.dumps({**drive, "causal": True}))
+    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    assert "not causal" not in axis_texts(figure)
+    figures.plt.close(figure)
