@@ -198,7 +198,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--games", type=int, nargs="+", default=None, help="games whose event labels draw the zones; default: every cached game"
     )
     drawing.add_argument("--output-dir", type=Path, default=DEFAULT_FIGURES_DIR)
-    drawing.add_argument("--value-dir", type=Path, default=None, help="step 6 outputs; default: <cache-dir>/value/outputs")
     exporting = commands.add_parser("viewer-export", parents=[shared])
     exporting.add_argument(
         "--race-summary", type=Path, required=True, help="step 5 run summary (race/race_summary_<key>.json under the cache directory)"
@@ -267,8 +266,7 @@ def draw_figures(arguments: argparse.Namespace) -> int:
     game_ids = arguments.games or cached_game_ids(arguments.cache_dir)
     aliases = load_player_aliases(GamePaths(arguments.cache_dir, game_ids[0])) if game_ids else {}
     events = [load_events(GamePaths(arguments.cache_dir, game_id), aliases) for game_id in game_ids]
-    value_dir = arguments.value_dir or arguments.cache_dir / "value" / "outputs"
-    for path in make_figures(arguments.cache_dir, arguments.output_dir, value_dir, events):
+    for path in make_figures(arguments.cache_dir, arguments.output_dir, events):
         print(path)
     return 0
 

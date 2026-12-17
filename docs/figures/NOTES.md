@@ -1,6 +1,6 @@
 # Figures 1 and 2: what they say and where each number comes from
 
-Regenerate with `uv run advantage-race figures` (reads the cached step 4 and step 5 run summaries whose code digests match the current code, `26b1783202052bdf` and `9953e02215df5af3`; no fitting, no network). Each figure is written as PNG and SVG with its data table as CSV (`figure1_court_map.csv`, `figure2_race.csv`, and `figure2_values.csv` once step 6 has run).
+Regenerate with `uv run advantage-race figures` (reads the cached step 4 and step 5 run summaries whose code digests match the current code, `26b1783202052bdf` and `9953e02215df5af3`; no fitting, no network). Each figure is written as PNG and SVG with its data table as CSV (`figure1_court_map.csv`, `figure2_race.csv`).
 
 ## Change from the PLAN
 
@@ -25,7 +25,7 @@ Limitations to state next to it:
 - The zone outlines are the nearest-neighbour regions of the events' own region labels (D33), pooled over the cached games, on a 0.25 ft grid and smoothed for display (Gaussian weight per zone, sd 1 ft, largest weight wins; each zone is filled as the vector contour where its weight equals the largest other weight, so the borders are smooth curves, not grid cells); the provider publishes no geometric zone definition, so the borders are approximate. They are a drawing aid, not court markings.
 
 Drawing (figure 1):
-- Court lines are FIBA's (`research/court_dimensions_fiba.md`: Official Basketball Rules 2024 Art. 2; backboard and ring from Basketball Equipment 2026, the 2024 equipment file was unreachable). The FIBA basket (1.575 m from the endline) lands at x = -40.76 ft in the data frame, against -40.75 ft estimated from the shots (D8).
+- Court lines are FIBA's (`docs/research/court_dimensions_fiba.md`: Official Basketball Rules 2024 Art. 2; backboard and ring from Basketball Equipment 2026, the 2024 equipment file was unreachable). The FIBA basket (1.575 m from the endline) lands at x = -40.76 ft in the data frame, against -40.75 ft estimated from the shots (D8).
 - Orientation: basket at the bottom, the usual shot-chart view from above, so the half court reads as a top-down map. Seen from above with the attacker facing the basket, the attacker's left (positive y in the data, the provider's "left" zones) is on the right of the picture; the map carries no zone names, so this matters only when matching it to the CSV.
 - `far` (beyond the three-point zones up to the centre line) is grey with its values written in its label, so the colour scale covers the zones inside the three-point area; far's attractor (5.0 ft) is the largest.
 - Panel b is a slope chart: one line per zone (14, backcourt included) through the half-life at the three openness levels, and a band spanning all their 95% intervals. Per-zone values with intervals are in `figure1_court_map.csv`.
@@ -54,18 +54,13 @@ Limitations to state next to it:
 
 Proposed caption: *Figure 2. The race after an open catch (median gap at the catch 7.1 ft). Cumulative probability that the receiver has shot, passed, driven or dribbled while still open, or that the closest defender got within G* first, by time after the catch; one panel per published contested threshold G*. Bands: 95% intervals for a new game. Ten ACB games; descriptive.*
 
-## Step 6 value layer
+## Step 6 values (not in figure 2)
 
-The right-hand panel of figure 2 shows the expected points of each option from the real step 6 run (`docs/value_results.md`, possession horizon, 95% intervals; not causal). `figures.read_value_layer` reads, from `<cache>/value/outputs/`:
-- `pass_value.json`: `pv0_<horizon>` estimate and interval (PV0, constant by declaration): 1.164 [1.113, 1.210] (row "PV0-possession (delivered)");
-- `drive_value.json`: `players.<horizon>.average_player.v_drive` (mean and interval, average driver): 1.178 [1.117, 1.242] (line "Average player");
-- `shot_value.json`: `curves.three` / `curves.two`, `v_h` at the middle of the delivered `gaps` (the median shot gap), only when the curve has an interval: three at 5.6 ft 1.142 [0.995, 1.291], two at 2.9 ft 1.218 [1.039, 1.394] (shot value table, possession column).
-
-The plotted values are in `figure2_values.csv`. When a file is missing the figure is drawn without that part and the footnote names it; outputs marked `synthetic` are refused. Values per tenth (combining the option values with the curves) are step 7's job and are not computed here.
+An earlier version of figure 2 had a fourth panel with the expected points of each option from step 6. I removed it: it is a different quantity from the three race panels, and the step 6 result is in the README text, with the option values in `docs/value_results.md`. Figure 2 now has only the three race panels (a, b, c), one per published threshold G*.
 
 ## Presentation
 
 - Race series use the Okabe-Ito palette; "other while open" is dark grey and dashed. `tests/test_figures.py` checks that every pair of series colours stays at least 10 CIELAB ΔE apart under simulated protanopia, deuteranopia and tritanopia (Machado et al. 2009, severity 1). The figure 1 fill is a single-hue sequential blue scale.
 - Figure 1 zone labels are moved, after layout, to stay inside the court panel and off the ring and backboard; tests check both, and that the fill is vector shapes coloured by each zone's attractor.
-- Interval levels in the labels come from the shared coverage constant, and the value panel says "not causal" only when every step 6 output it reads has `causal = false`.
+- Interval levels in the labels come from the shared coverage constant.
 - Figure 2 uses matplotlib's constrained layout with fixed space for the title, legend and footnote; tests check that nothing drawn leaves the canvas and that the legend and panels sit below the title.

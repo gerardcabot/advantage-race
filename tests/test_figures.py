@@ -85,24 +85,6 @@ def labelled() -> pd.DataFrame:
     )
 
 
-def value_outputs(directory: Path, synthetic: bool = False) -> None:
-    interval = {"mean": 1.1, "median": 1.1, "low": 0.9, "high": 1.3}
-    (directory / "pass_value.json").write_text(
-        json.dumps(
-            {
-                "horizon": "possession",
-                "pv0_possession": {"estimate": 0.95, "interval": {"low": 0.9, "high": 1.0}},
-                "synthetic": synthetic,
-            }
-        )
-    )
-    (directory / "drive_value.json").write_text(
-        json.dumps({"horizon": "possession", "players": {"possession": {"average_player": {"v_drive": interval}}}, "synthetic": None})
-    )
-    shot_curve = {"gaps": [2.0, 4.0, 6.0], "v_h": {"estimate": [0.9, 1.0, 1.1], "low": [0.8, 0.9, 1.0], "high": [1.0, 1.1, 1.2]}}
-    (directory / "shot_value.json").write_text(json.dumps({"horizon": "possession", "curves": {"three": shot_curve}, "synthetic": None}))
-
-
 def test_court_map_table_keeps_both_quantities_and_sorts_by_catches() -> None:
     table = figures.court_map_table(closing_summary())
     assert list(table["zone"].unique()) == ["far", "key", "backcourt"]
@@ -213,41 +195,6 @@ def test_race_table_stacks_the_thresholds() -> None:
     assert len(stacked) == 2 * len(panels[3.5])
 
 
-def test_value_layer_is_empty_and_names_every_file_when_step_6_has_not_run(tmp_path: Path) -> None:
-    layer = figures.read_value_layer(tmp_path)
-    assert not layer.available
-    assert layer.missing == figures.VALUE_FILES
-
-
-def test_value_layer_reads_the_delivered_horizon_of_each_option(tmp_path: Path) -> None:
-    value_outputs(tmp_path)
-    layer = figures.read_value_layer(tmp_path)
-    assert layer.missing == ()
-    by_source = {value.source: value for value in layer.values}
-    assert by_source["pass_value"].estimate == 0.95
-    assert (by_source["pass_value"].low, by_source["pass_value"].high) == (0.9, 1.0)
-    assert by_source["drive_value"].estimate == 1.1
-    assert by_source["shot_value"].option == "three, defender at 4.0 ft"
-    assert by_source["shot_value"].estimate == 1.0
-    assert {value.horizon for value in layer.values} == {"possession"}
-
-
-def test_value_layer_skips_a_shot_curve_without_an_interval(tmp_path: Path) -> None:
-    value_outputs(tmp_path)
-    (tmp_path / "shot_value.json").write_text(
-        json.dumps({"horizon": "possession", "curves": {"three": {"gaps": [4.0], "v_h": {"estimate": [1.0]}}}})
-    )
-    layer = figures.read_value_layer(tmp_path)
-    assert layer.missing == ("shot_value",)
-    assert len(layer.values) == 2
-
-
-def test_value_layer_refuses_synthetic_outputs(tmp_path: Path) -> None:
-    value_outputs(tmp_path, synthetic=True)
-    with pytest.raises(figures.FigureDataError):
-        figures.read_value_layer(tmp_path)
-
-
 def test_summary_with_code_needs_exactly_one_match(tmp_path: Path) -> None:
     (tmp_path / "closing_curve_a.json").write_text(json.dumps({"code": "abc"}))
     (tmp_path / "closing_curve_b.json").write_text(json.dumps({"code": "old"}))
@@ -283,8 +230,7 @@ def test_both_figures_render_and_save_png_and_svg(tmp_path: Path) -> None:
     written = figures.save(court, tmp_path, "court")
     curves = synthetic_curves()
     panels = {threshold: figures.race_curve_table(curves, threshold, "population|q0.5", 0.1) for threshold in (3.5, 6.0)}
-    value_outputs(tmp_path)
-    race = figures.race_figure(panels, figures.read_value_layer(tmp_path), "title", "note")
+    race = figures.race_figure(panels, "title", "note")
     written += figures.save(race, tmp_path, "race")
     assert [path.suffix for path in written] == [".png", ".svg", ".png", ".svg"]
     assert all(path.stat().st_size > 0 for path in written)
@@ -293,7 +239,7 @@ def test_both_figures_render_and_save_png_and_svg(tmp_path: Path) -> None:
 def test_cli_accepts_the_figures_command() -> None:
     arguments = build_parser().parse_args(["figures", "--cache-dir", "cache", "--output-dir", "out"])
     assert arguments.command == "figures"
-    assert arguments.value_dir is None
+    assert not hasattr(arguments, "value_dir")
     assert arguments.output_dir == Path("out")
 
 
@@ -329,9 +275,8 @@ def test_race_colours_stay_apart_for_every_colour_vision_type() -> None:
             assert distance >= MIN_DELTA_E, f"{first} and {second} under {name}: delta E {distance:.1f}"
 
 
-def test_everything_drawn_in_both_figures_stays_inside_the_canvas(tmp_path: Path) -> None:
-    value_outputs(tmp_path)
-    for figure in (court_figure(), figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")):
+def test_everything_drawn_in_both_figures_stays_inside_the_canvas() -> None:
+    for figure in (court_figure(), figures.race_figure(race_panels(), "title", "note")):
         figure.canvas.draw()
         drawn = figure.get_tightbbox(figure.canvas.get_renderer())
         canvas = figure.bbox_inches
@@ -341,9 +286,8 @@ def test_everything_drawn_in_both_figures_stays_inside_the_canvas(tmp_path: Path
         figures.plt.close(figure)
 
 
-def test_race_legend_and_panels_sit_below_the_title(tmp_path: Path) -> None:
-    value_outputs(tmp_path)
-    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+def test_race_legend_and_panels_sit_below_the_title() -> None:
+    figure = figures.race_figure(race_panels(), "title", "note")
     figure.canvas.draw()
     renderer = figure.canvas.get_renderer()
     title = next(text for text in figure.texts if text.get_text() == "title").get_window_extent(renderer)
@@ -441,10 +385,9 @@ def axis_texts(figure: object) -> str:
     return " ".join(itertools.chain.from_iterable(parts))
 
 
-def test_interval_level_in_the_labels_comes_from_the_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_interval_level_in_the_labels_comes_from_the_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(figures, "COVERAGE", 0.9)
-    value_outputs(tmp_path)
-    race = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
+    race = figures.race_figure(race_panels(), "title", "note")
     court = court_figure()
     for figure in (race, court):
         labels = axis_texts(figure)
@@ -453,13 +396,9 @@ def test_interval_level_in_the_labels_comes_from_the_coverage(tmp_path: Path, mo
         figures.plt.close(figure)
 
 
-def test_value_panel_says_not_causal_only_when_every_output_says_so(tmp_path: Path) -> None:
-    value_outputs(tmp_path)
-    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
-    assert "not causal" in axis_texts(figure)
-    figures.plt.close(figure)
-    drive = json.loads((tmp_path / "drive_value.json").read_text())
-    (tmp_path / "drive_value.json").write_text(json.dumps({**drive, "causal": True}))
-    figure = figures.race_figure(race_panels(), figures.read_value_layer(tmp_path), "title", "note")
-    assert "not causal" not in axis_texts(figure)
+def test_race_figure_draws_one_lettered_panel_per_threshold_and_nothing_else() -> None:
+    figure = figures.race_figure(race_panels(), "title", "note")
+    titles = [axis.get_title(loc="left") for axis in figure.axes]
+    expected = zip("abc", (3.5, 4.0, 6.0), strict=True)
+    assert titles == [f"{letter}  recovered = defender within {threshold:g} ft" for letter, threshold in expected]
     figures.plt.close(figure)

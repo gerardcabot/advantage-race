@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,15 +27,12 @@ from advantage_race.zones import RegionClassifier, fit_region_classifier, labell
 
 CLOSING_SUMMARY_GLOB = "closing_curve_*.json"
 RACE_SUMMARY_GLOB = "race_summary_*.json"
-VALUE_FILES = ("pass_value", "drive_value", "shot_value")
-SHOT_POINT_VALUES = ("three", "two")
 OPENNESS_MEDIAN = 0.5
 POPULATION = "population"
 ENGINE = "nuts"
 FORMATS = ("png", "svg")
 COURT_FILE = "figure1_court_map"
 RACE_FILE = "figure2_race"
-VALUES_FILE = "figure2_values"
 
 RASTER_STEP_FT = 0.25
 SMOOTHING_FT = 1.0
@@ -86,6 +82,7 @@ RACE_FOOTNOTE_SPACE = 0.09
 RACE_HEADER_SPACE = 0.14
 RACE_TITLE_TOP = 0.985
 RACE_LEGEND_TOP = 0.93
+PANEL_LETTERS = "abcdefgh"
 
 
 class FigureDataError(RuntimeError):
@@ -217,94 +214,6 @@ def race_context(spec: Mapping[str, Any], quantile: float) -> dict[str, Any]:
         if context["name"] == name:
             return dict(context)
     raise FigureDataError(f"no curve context {name}")
-
-
-@dataclass(frozen=True)
-class OptionValue:
-    option: str
-    estimate: float
-    low: float
-    high: float
-    horizon: str
-    source: str
-
-
-@dataclass(frozen=True)
-class ValueLayer:
-    values: tuple[OptionValue, ...]
-    missing: tuple[str, ...]
-    causal: bool = False
-
-    @property
-    def available(self) -> bool:
-        return bool(self.values)
-
-
-def _read_output(directory: Path, name: str) -> dict[str, Any] | None:
-    path = directory / f"{name}.json"
-    if not path.is_file():
-        return None
-    output = json.loads(path.read_text())
-    if output.get("synthetic"):
-        raise FigureDataError(f"{path} comes from a synthetic run and is not plotted")
-    return output
-
-
-def pass_option(output: Mapping[str, Any]) -> OptionValue:
-    horizon = output["horizon"]
-    value = output[f"pv0_{horizon}"]
-    return OptionValue(
-        "pass", float(value["estimate"]), float(value["interval"]["low"]), float(value["interval"]["high"]), horizon, "pass_value"
-    )
-
-
-def drive_option(output: Mapping[str, Any]) -> OptionValue:
-    horizon = output["horizon"]
-    value = output["players"][horizon]["average_player"]["v_drive"]
-    return OptionValue("drive", float(value["mean"]), float(value["low"]), float(value["high"]), horizon, "drive_value")
-
-
-def shot_options(output: Mapping[str, Any]) -> list[OptionValue]:
-    curves = output.get("curves") or {}
-    options = []
-    for name in SHOT_POINT_VALUES:
-        curve = curves.get(name)
-        if curve is None or "low" not in curve["v_h"]:
-            continue
-        middle = len(curve["gaps"]) // 2
-        options.append(
-            OptionValue(
-                f"{name}, defender at {curve['gaps'][middle]:.1f} ft",
-                float(curve["v_h"]["estimate"][middle]),
-                float(curve["v_h"]["low"][middle]),
-                float(curve["v_h"]["high"][middle]),
-                output["horizon"],
-                "shot_value",
-            )
-        )
-    return options
-
-
-READERS: dict[str, Callable[[Mapping[str, Any]], list[OptionValue]]] = {
-    "pass_value": lambda output: [pass_option(output)],
-    "drive_value": lambda output: [drive_option(output)],
-    "shot_value": shot_options,
-}
-
-
-def read_value_layer(directory: Path) -> ValueLayer:
-    values: list[OptionValue] = []
-    missing: list[str] = []
-    causal = False
-    for name in VALUE_FILES:
-        output = _read_output(directory, name)
-        found = [] if output is None else READERS[name](output)
-        if found:
-            values.extend(found)
-            causal = causal or bool(output.get("causal"))
-        else:
-            missing.append(name)
-    return ValueLayer(tuple(values), tuple(missing), causal)
 
 
 def _style(axis: plt.Axes) -> None:
@@ -470,49 +379,26 @@ def court_map_figure(
     return figure
 
 
-def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: str, footnote: str) -> Figure:
-    columns = len(panels) + (1 if layer.available else 0)
-    ratios = [1.0] * len(panels) + ([0.9] if layer.available else [])
-    figure, axes = plt.subplots(
-        1, columns, figsize=(4 * columns, 4.6), gridspec_kw={"width_ratios": ratios}, facecolor=SURFACE, layout="constrained"
-    )
+def race_figure(panels: Mapping[float, pd.DataFrame], title: str, footnote: str) -> Figure:
+    columns = len(panels)
+    figure, axes = plt.subplots(1, columns, figsize=(4 * columns, 4.6), facecolor=SURFACE, layout="constrained")
     figure.get_layout_engine().set(rect=(0, RACE_FOOTNOTE_SPACE, 1, 1 - RACE_FOOTNOTE_SPACE - RACE_HEADER_SPACE))
     axes = np.atleast_1d(axes)
     colors = RACE_COLOURS
     top = max(float(table["high"].max()) for table in panels.values())
-    for index, (axis, (threshold, table)) in enumerate(zip(axes, panels.items(), strict=False)):
+    for index, (axis, (threshold, table)) in enumerate(zip(axes, panels.items(), strict=True)):
         for outcome in (*RACE_SERIES, "other"):
             part = table[table["outcome"].eq(outcome)]
             axis.fill_between(part["time_s"], part["low"], part["high"], color=colors[outcome], alpha=BAND_ALPHA, linewidth=0)
             axis.plot(part["time_s"], part["median"], color=colors[outcome], linestyle=RACE_STYLES[outcome], linewidth=2)
         axis.set_ylim(0, top * 1.05)
         axis.set_xlim(0, float(table["time_s"].max()))
-        axis.set_title(f"recovered = defender within {threshold:g} ft", loc="left", fontsize=9, color=INK)
+        axis.set_title(f"{PANEL_LETTERS[index]}  recovered = defender within {threshold:g} ft", loc="left", fontsize=9, color=INK)
         axis.set_xlabel("time after the catch, s", fontsize=9, color=INK_SECONDARY)
         if index == 0:
             axis.set_ylabel(f"cumulative probability ({COVERAGE:.0%} interval)", fontsize=9, color=INK_SECONDARY)
         else:
             axis.tick_params(labelleft=False)
-        _style(axis)
-    if layer.available:
-        axis = axes[-1]
-        values = list(layer.values)
-        y = np.arange(len(values))
-        axis.errorbar(
-            [value.estimate for value in values],
-            y,
-            xerr=[[value.estimate - value.low for value in values], [value.high - value.estimate for value in values]],
-            fmt="o",
-            color=INK,
-            markersize=4,
-            elinewidth=1.2,
-        )
-        axis.set_yticks(y)
-        axis.set_yticklabels([value.option for value in values], fontsize=8)
-        axis.invert_yaxis()
-        horizons = sorted({value.horizon for value in values})
-        axis.set_xlabel(f"points, {' / '.join(horizons)} horizon ({COVERAGE:.0%} interval)", fontsize=9, color=INK_SECONDARY)
-        axis.set_title(f"value of each option\n(step 6{'' if layer.causal else ', not causal'})", loc="left", fontsize=9, color=INK)
         _style(axis)
     handles = [
         plt.Line2D([], [], color=colors[outcome], linestyle=RACE_STYLES[outcome], linewidth=2) for outcome in (*RACE_SERIES, "other")
@@ -527,11 +413,8 @@ def race_figure(panels: Mapping[float, pd.DataFrame], layer: ValueLayer, title: 
         frameon=False,
         labelcolor=INK,
     )
-    note = footnote
-    if layer.missing:
-        note += f" Step 6 value layer: {', '.join(layer.missing)} not found among the step 6 outputs; that part of the layer is omitted."
     figure.suptitle(title, x=0.01, y=RACE_TITLE_TOP, ha="left", va="top", fontsize=12, color=INK, fontweight="bold")
-    figure.text(0.01, 0.01, note, fontsize=7, color=INK_SECONDARY, ha="left", va="bottom", wrap=True)
+    figure.text(0.01, 0.01, footnote, fontsize=7, color=INK_SECONDARY, ha="left", va="bottom", wrap=True)
     return figure
 
 
@@ -592,7 +475,7 @@ def race_footnote(summary: Mapping[str, Any], path: Path, context: Mapping[str, 
     )
 
 
-def make_figures(cache_dir: Path, output_dir: Path, value_dir: Path, event_tables: Sequence[Mapping[str, pd.DataFrame]]) -> list[Path]:
+def make_figures(cache_dir: Path, output_dir: Path, event_tables: Sequence[Mapping[str, pd.DataFrame]]) -> list[Path]:
     _, closing = summary_with_code(cache_dir / "closing", CLOSING_SUMMARY_GLOB, closing_report.code_digest())
     race_path, race = summary_with_code(cache_dir / "race", RACE_SUMMARY_GLOB, race_report.code_digest())
     table = court_map_table(closing)
@@ -618,14 +501,10 @@ def make_figures(cache_dir: Path, output_dir: Path, value_dir: Path, event_table
     context = race_context(curves["spec"], OPENNESS_MEDIAN)
     step_s = float(race["data"]["step_s"])
     panels = {float(threshold): race_curve_table(curves, threshold, context["name"], step_s) for threshold in curves["spec"]["thresholds"]}
-    layer = read_value_layer(value_dir)
     written.append(write_table(race_table(panels), output_dir, RACE_FILE))
-    if layer.available:
-        written.append(write_table(pd.DataFrame([asdict(value) for value in layer.values]), output_dir, VALUES_FILE))
     written += save(
         race_figure(
             panels,
-            layer,
             "The race after an open catch: decisions against the defender's recovery",
             race_footnote(race, race_path, context),
         ),

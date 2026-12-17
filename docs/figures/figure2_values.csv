@@ -1,5 +1,0 @@
-option,estimate,low,high,horizon,source
-pass,1.16392,1.11252,1.20986,possession,pass_value
-drive,1.17786,1.11668,1.24215,possession,drive_value
-"three, defender at 5.6 ft",1.14203,0.995389,1.29102,possession,shot_value
-"two, defender at 2.9 ft",1.21767,1.0385,1.39376,possession,shot_value
