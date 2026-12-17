@@ -11,6 +11,7 @@ from advantage_race.closing_model import SamplerSettings
 from advantage_race.race_simulation import gate_rule
 from tests.value_fixtures import planted_cells
 
+GRID_CHUNKS = 50
 FAST = SamplerSettings(
     chains=2, warmup=300, draws=300, seed=0, target_accept=0.9, max_draws=3000, max_target_accept=0.99, chain_method="sequential"
 )
@@ -83,7 +84,8 @@ def test_the_quadrature_posterior_matches_a_fine_grid() -> None:
     tables = value_label.conditional_tables(planted_cells(40, 0.3, 5))
     posterior = value_label.quadrature_posterior(tables)
     grid = np.linspace(posterior.mode - 12 * posterior.sd, posterior.mode + 12 * posterior.sd, 200001)
-    density = np.exp(value_label.log_posterior(tables, grid) - value_label.log_posterior(tables, np.array([posterior.mode]))[0])
+    log_density = np.concatenate([value_label.log_posterior(tables, chunk) for chunk in np.array_split(grid, GRID_CHUNKS)])
+    density = np.exp(log_density - value_label.log_posterior(tables, np.array([posterior.mode]))[0])
     density /= density.sum()
     cumulative = np.cumsum(density)
     assert posterior.mean == pytest.approx(float((grid * density).sum()), abs=1e-6)
