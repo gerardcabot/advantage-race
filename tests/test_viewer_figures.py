@@ -60,3 +60,28 @@ def test_gap_and_hazard_figures_carry_the_observed_series_reference_and_causes()
     hazards = pd.DataFrame({"row": [0, 2], **{f"shoot_{part}": [0.01, 0.03] for part in ("mean", "low", "high")}})
     hazard = figures.hazard_figure(hazards, gaps, ("shoot",))
     assert list(hazard.data[-1].x) == [0.0, 0.2] and hazard.data[-1].name == "shoot"
+
+
+def test_court_time_readout_follows_the_slider_and_controls_do_not_overlap() -> None:
+    players, ball = positions()
+    roles = figures.Roles(offense_team_id=1, receiver_id=11, defender_id=21, names={11: "receiver"})
+    figure = figures.court_figure(players, ball, roles, catch_frame=102.0, frame_rate=25.0)
+    slider = figure.layout.sliders[0]
+    assert slider.currentvalue.visible is True
+    assert slider.currentvalue.prefix == "time since the catch: "
+    assert [step.label for step in slider.steps] == [figures.frame_label(frame, 102.0, 25.0) for frame in range(100, 106)]
+    assert slider.steps[slider.active].label == "+0.00 s"
+    assert all(frame.layout.title.text is None for frame in figure.frames)
+    assert figure.layout.title.text is None
+    buttons = figure.layout.updatemenus[0]
+    assert buttons.y <= slider.y and buttons.yanchor == "top"
+    assert figure.layout.legend.y >= 1 and figure.layout.legend.yanchor == "bottom"
+
+
+def test_gap_and_hazard_legends_sit_above_the_plot_away_from_the_axis_title() -> None:
+    gaps = pd.DataFrame({"row": [0, 1], "time_s": [0.0, 0.1], "gap": [8.0, 7.0], "sigma": 0.5})
+    hazards = pd.DataFrame({"row": [0, 1], **{f"shoot_{part}": [0.01, 0.03] for part in ("mean", "low", "high")}})
+    for figure in (figures.gap_figure(gaps, None, "pass", "expected closing"), figures.hazard_figure(hazards, gaps, ("shoot",))):
+        assert figure.layout.legend.y >= 1 and figure.layout.legend.yanchor == "bottom"
+        assert figure.layout.xaxis.automargin is True and figure.layout.yaxis.automargin is True
+        assert figure.layout.xaxis.title.text == "seconds after the catch"

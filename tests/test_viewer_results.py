@@ -23,6 +23,7 @@ from advantage_race.viewer_results import (
     pass_option,
     read_bundle,
     read_value_outputs,
+    results_source,
     trim_value_outputs,
     write_bundle,
 )
@@ -228,3 +229,19 @@ def test_trimmed_value_outputs_give_the_same_option_values(tmp_path: Path) -> No
     assert option_values(trimmed, 6) == option_values(outputs, 6)
     assert "pv0_chance" not in trimmed["pass_value"] and set(trimmed["drive_value"]["players"]) == {"possession"}
     assert trim_value_outputs({}) == {}
+
+
+def test_option_labels_are_plain_language(tmp_path: Path) -> None:
+    value_files(tmp_path / "outputs")
+    outputs = read_value_outputs(tmp_path / "outputs")
+    labels = {value.option: value.label for value in option_values(outputs, 5)}
+    assert labels["pass"] == "average points after a pass in the ten games (the same for every catch)"
+    assert labels["drive"] == "this receiver's average after a drive, pulled towards the league average"
+    assert drive_option(outputs["drive_value"], 6).label == "league-average drive (no season drives for this receiver)"
+    assert all("declaration" not in label and "shrunk" not in label for label in labels.values())
+
+
+def test_results_source_names_the_release_not_a_local_path() -> None:
+    url = "https://github.com/gerardcabot/advantage-race/releases/download/v1.0.0/viewer_results_v1.npz"
+    assert results_source(url) == "Model results: v1.0.0 release (checksum verified)"
+    assert results_source(None) == "Model results: local export"

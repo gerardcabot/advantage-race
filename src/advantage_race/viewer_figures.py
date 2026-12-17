@@ -155,7 +155,6 @@ def court_figure(
         go.Frame(
             data=_frame_traces(by_frame[frame], balls.loc[frame] if frame in balls.index else None, roles),
             name=str(frame),
-            layout={"title": {"text": f"time since the catch {frame_label(frame, catch_frame, frame_rate)}"}},
         )
         for frame in frame_ids
     ]
@@ -179,28 +178,49 @@ def court_figure(
     figure.update_layout(
         xaxis={"range": [-half_length, half_length], "showgrid": False, "zeroline": False, "visible": False},
         yaxis={"range": [-half_width, half_width], "scaleanchor": "x", "showgrid": False, "zeroline": False, "visible": False},
-        title={"text": "time since the catch " + (frame_label(start, catch_frame, frame_rate) if start is not None else "")},
-        height=520,
-        margin={"l": 10, "r": 10, "t": 40, "b": 10},
-        legend={"orientation": "h", "y": -0.02},
+        height=560,
+        margin={"l": 10, "r": 10, "t": 10, "b": 10},
+        legend={"orientation": "h", "x": 0.0, "y": 1.0, "yanchor": "bottom"},
         plot_bgcolor="white",
         updatemenus=[
             {
                 "type": "buttons",
+                "direction": "left",
                 "showactive": False,
                 "x": 0.0,
-                "y": 1.08,
+                "xanchor": "left",
+                "y": 0.0,
+                "yanchor": "top",
+                "pad": {"t": 95},
                 "buttons": [
                     {
-                        "label": "play",
+                        "label": "▶ play",
                         "method": "animate",
                         "args": [None, {"frame": {"duration": FRAME_DURATION_MS * step, "redraw": False}, "fromcurrent": True}],
                     },
-                    {"label": "pause", "method": "animate", "args": [[None], {"frame": {"duration": 0}, "mode": "immediate"}]},
+                    {"label": "❚❚ pause", "method": "animate", "args": [[None], {"frame": {"duration": 0}, "mode": "immediate"}]},
                 ],
             }
         ],
-        sliders=[{"steps": slider_steps, "active": frame_ids.index(start) if start is not None else 0, "currentvalue": {"visible": False}}],
+        sliders=[
+            {
+                "steps": slider_steps,
+                "active": frame_ids.index(start) if start is not None else 0,
+                "x": 0.0,
+                "len": 1.0,
+                "xanchor": "left",
+                "y": 0.0,
+                "yanchor": "top",
+                "pad": {"t": 30, "b": 10},
+                "font": {"color": "rgba(0,0,0,0)"},
+                "currentvalue": {
+                    "visible": True,
+                    "prefix": "time since the catch: ",
+                    "xanchor": "left",
+                    "font": {"size": 15, "color": "#262730"},
+                },
+            }
+        ],
     )
     return figure
 
@@ -238,7 +258,7 @@ def gap_figure(gaps: pd.DataFrame, reference: pd.DataFrame | None, decision: str
             error_y={"type": "data", "array": gaps["sigma"], "visible": True, "thickness": 1},
             mode="lines+markers",
             line={"color": DEFENSE_COLOUR},
-            name="closest defender (observed, ±1 sd measurement error)",
+            name="closest defender (measured, ±1 sd tracking error)",
         )
     )
     if "assigned_gap" in gaps and gaps["assigned_gap"].notna().any():
@@ -265,11 +285,11 @@ def gap_figure(gaps: pd.DataFrame, reference: pd.DataFrame | None, decision: str
             )
         )
     figure.update_layout(
-        xaxis_title="seconds since the first keyframe after the catch",
-        yaxis_title="distance to the receiver (ft)",
-        height=380,
-        margin={"l": 10, "r": 10, "t": 30, "b": 10},
-        legend={"orientation": "h", "y": -0.25},
+        xaxis={"title": {"text": "seconds after the catch"}, "automargin": True},
+        yaxis={"title": {"text": "distance to the receiver (ft)"}, "automargin": True},
+        height=440,
+        margin={"l": 60, "r": 10, "t": 10, "b": 10},
+        legend={"orientation": "h", "x": 0.0, "y": 1.02, "yanchor": "bottom"},
     )
     return figure
 
@@ -309,11 +329,11 @@ def hazard_figure(hazards: pd.DataFrame, times: pd.DataFrame, causes: Sequence[s
             )
         )
     figure.update_layout(
-        xaxis_title="seconds since the first keyframe after the catch",
-        yaxis_title="probability in the next 0.1 s",
-        height=360,
-        margin={"l": 10, "r": 10, "t": 30, "b": 10},
-        legend={"orientation": "h", "y": -0.25},
+        xaxis={"title": {"text": "seconds after the catch"}, "automargin": True},
+        yaxis={"title": {"text": "probability in the next 0.1 s"}, "automargin": True},
+        height=380,
+        margin={"l": 60, "r": 10, "t": 10, "b": 10},
+        legend={"orientation": "h", "x": 0.0, "y": 1.02, "yanchor": "bottom"},
     )
     return figure
 

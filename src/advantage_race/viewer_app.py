@@ -23,7 +23,15 @@ from advantage_race.viewer_data import (
     stage_of,
 )
 from advantage_race.viewer_figures import Roles, court_figure, gap_figure, hazard_figure
-from advantage_race.viewer_results import BUNDLE_NAME, ViewerResults, fetch_bundle, option_values, read_bundle, read_value_outputs
+from advantage_race.viewer_results import (
+    BUNDLE_NAME,
+    ViewerResults,
+    fetch_bundle,
+    option_values,
+    read_bundle,
+    read_value_outputs,
+    results_source,
+)
 
 TIMEOUT_S = 60.0
 ATTEMPTS = 3
@@ -34,18 +42,23 @@ STAGES = {
     "done": "Ready",
 }
 MAX_ANIMATION_FRAMES = 300
-ABOUT = """
-- **Catch episode** (step 3): a frontcourt catch after a completed pass, from the catch to the receiver's first decision
-  (shoot, pass, drive, dribble or other: isolations, posts, fouls drawn, turnovers, touch ends). Catches decided at or before the
-  catch are outside the risk set of steps 4 and 5.
-- **Advantage**: the distance from the closest defender to the receiver at each 10 Hz keyframe, computed causally from the
-  smoothed positions (steps 2-3). The dotted line is the defender assigned at the catch (Franks et al. guarding weights).
-- **Step 4 curve**: the closing model's expected gap for a catch with the same gap at the catch (and, if selected, the same zone),
-  with its 95% posterior interval. It describes the typical closeout, not this catch.
-- **Step 5 risks**: model A's probability of each decision in the next 0.1 s, given no decision yet. The model was fitted on
-  all 10 games, so these are in-sample values.
-- **Step 6 values**, when the step 6 outputs exist: expected points of passing and driving, not causal.
-- Method, decisions and every number: `docs/decisions.md`, `docs/closing_results.md`, `docs/race_results.md`.
+HORIZONS = {"possession": "the rest of the possession", "chance": "the current chance"}
+REPOSITORY = "https://github.com/gerardcabot/advantage-race"
+METHOD_LINK = f"Method details: [README]({REPOSITORY}/blob/master/README.md) and [full results]({REPOSITORY}/tree/master/docs)."
+ABOUT = f"""
+- **Catch**: a frontcourt catch after a completed pass, followed until the receiver's first decision: shoot, pass, drive,
+  dribble or other (isolations, post-ups, fouls drawn, turnovers, end of the touch). Catches decided at the moment of the catch
+  have no distance to follow and are hidden unless you untick the filter.
+- **Advantage**: the distance from the closest defender to the receiver, measured ten times a second from the smoothed
+  tracking. In the distance chart, the dotted red line follows the defender assigned to the receiver at the catch (guarding
+  model of Franks et al., 2015).
+- **Expected closing curve**: how the distance shrinks on average for a catch that starts with the same distance (and, if
+  selected, in the same court zone), with its 95% interval. It describes the typical closeout, not this catch.
+- **Decision risk**: the probability of each decision in the next 0.1 s while no decision has been made yet. The model was fitted
+  on all ten games, this one included.
+- **Value of each option**: expected points of passing and of driving. These are averages, not the effect of choosing an option.
+
+{METHOD_LINK}
 """
 
 
@@ -82,10 +95,10 @@ def model_results(directory: str) -> tuple[ViewerResults | None, str]:
         if not local.is_file() and url and sha256:
             fetch_bundle(url, sha256, local, transport())
         if local.is_file():
-            return read_bundle(local), f"model results: {local}"
+            return read_bundle(local), results_source(url)
     except (OSError, ValueError, RuntimeError) as error:
-        return None, f"model results could not be loaded: {error}"
-    return None, "model results not configured (see docs/viewer.md): showing the tracking data only"
+        return None, f"Model results could not be loaded: {error}"
+    return None, "Model results not loaded: showing the tracking data only"
 
 
 @st.cache_resource(show_spinner="Loading the game's episodes", max_entries=3)
@@ -123,14 +136,14 @@ def prepare(directory: Path, match: Match) -> bool:
 
 
 def episode_header(episode: pd.Series, view: GameView) -> None:
-    columns = st.columns(5)
-    columns[0].metric("receiver", episode["receiver"])
-    columns[1].metric("decision", episode["decision"])
-    columns[2].metric("time to decision", f"{episode['duration_s']:.1f} s")
+    st.subheader(f"Receiver: {episode['receiver']}")
+    columns = st.columns(4)
+    columns[0].metric("decision", episode["decision"])
+    columns[1].metric("time to decision", f"{episode['duration_s']:.1f} s")
     gap = episode["closest_distance_at_catch"]
-    columns[3].metric("closest defender at the catch", "n/a" if pd.isna(gap) else f"{gap:.1f} ft")
+    columns[2].metric("closest defender at the catch", "n/a" if pd.isna(gap) else f"{gap:.1f} ft")
     points = episode["possession_points_after_catch"]
-    columns[4].metric("possession points after the catch", "n/a" if pd.isna(points) else f"{int(points)}")
+    columns[3].metric("points in the rest of the possession", "n/a" if pd.isna(points) else f"{int(points)}")
     st.caption(
         f"{episode['clock']} · {episode['offense']} attacking · pass from {episode['passer']} · zone {episode['zone']} · "
         f"closest defender at the catch {episode['closest_defender']} · assigned defender {episode['assigned_defender']} · "
@@ -149,58 +162,62 @@ def court_panel(episode: pd.Series, view: GameView) -> None:
     roles = Roles(int(episode["offense_team_id"]), int(episode["receiver_id"]), None if pd.isna(defender) else int(defender), view.players)
     st.plotly_chart(court_figure(players, ball, roles, float(episode["catch_frame"]), view.frame_rate, step))
     st.caption(
-        "Smoothed positions (step 2) from the pass release to the decision, padded by one second. "
-        "The dotted line joins the receiver and the defender who was closest at the catch. Press play or drag the slider."
+        "Player positions from the pass to the decision, with one extra second on each side. Blue: attacking team; red: defending team. "
+        "The rings mark the receiver and the defender closest at the catch, joined by the dotted line. Press play or drag the slider."
     )
 
 
 def gap_panel(episode: pd.Series, view: GameView, results: ViewerResults | None) -> pd.DataFrame:
     gaps = view.gaps[view.gaps["episode_id"].eq(episode["episode_id"])]
     if gaps.empty:
-        st.info("The ball was released at or before the catch, so this catch is outside the risk set of steps 4 and 5 (no gap trajectory).")
+        st.info("This catch was decided at the moment of the catch, so there is no distance to follow over time.")
         return gaps
     reference = None
-    label = "step 4 curve"
+    label = "expected closing"
     if results is not None and results.matches_game(view.game_id, view.episodes_key) and pd.notna(gaps["gap"].iloc[0]):
         zone = episode["zone"] if st.session_state.get("zone_curve", True) else None
         reference = results.closing.curve(
             float(gaps["gap"].iloc[0]), gaps["time_s"].to_numpy(), zone if zone in results.closing.zones else None
         )
-        label = f"step 4 curve ({'zone ' + zone if zone in results.closing.zones else 'typical catch'})"
+        label = f"expected closing ({zone if zone in results.closing.zones else 'typical catch'})"
     st.plotly_chart(gap_figure(gaps, reference, episode["decision"], label))
     if results is not None:
         half = results.metadata["typical_half_life_s"]
         attractor = results.metadata["typical_attractor_ft"]
         st.caption(
-            f"The dashed curve is the step 4 closing model ({results.metadata['closing_model']}, closest defender) "
-            "started at this catch's observed gap: the expected path of a catch with the same gap at the catch, not a fit to this catch. "
-            f"For the typical catch the half-life is {half[1]:.2f} s [{half[0]:.2f}, {half[2]:.2f}] and the gap levels off near "
-            f"{attractor[1]:.2f} ft [{attractor[0]:.2f}, {attractor[2]:.2f}] (docs/closing_results.md). "
-            "Error bars: per-observation measurement sd (D22)."
+            "The dashed line is the expected closing curve: how the distance shrinks on average for a catch that starts with this "
+            "same distance, fitted on all ten games. It is not a fit to this catch. "
+            f"On a typical catch the distance halves in {half[1]:.2f} s [{half[0]:.2f}, {half[2]:.2f}] and levels off near "
+            f"{attractor[1]:.2f} ft [{attractor[0]:.2f}, {attractor[2]:.2f}]. "
+            "Error bars: tracking measurement error (±1 sd). Time 0 is the first measurement after the catch."
         )
     return gaps
 
 
 def race_panel(episode: pd.Series, view: GameView, results: ViewerResults | None, gaps: pd.DataFrame) -> None:
-    st.subheader("Risk of each decision along the catch (step 5)")
+    st.subheader("Decision risk along the catch")
     if results is None:
-        st.info("Model results are not loaded, so the race model's risks are not shown.")
+        st.info("Model results are not loaded, so the decision risks are not shown.")
         return
     if not results.matches_game(view.game_id, view.episodes_key):
-        st.warning("The model results were computed on a different version of this game's episodes, so they are not shown.")
+        st.warning("The model results were computed on a different version of this game's catches, so they are not shown.")
         return
     hazards = results.hazards.for_episode(str(episode["episode_id"]))
     if hazards.empty or gaps.empty:
-        st.info("This catch is not in the race model's data (decided at or before the catch, or no measured gap at the catch).")
+        st.info("No decision risks for this catch: it was decided at the catch or its distance at the catch was not measured.")
         return
     st.plotly_chart(hazard_figure(hazards, gaps, results.hazards.causes))
+    held_out = (
+        "On held-out games, adding the distance and its closing speed improved these predictions, mostly for shots. "
+        if results.metadata["race_gate_outcome"] == "pass"
+        else ""
+    )
     st.caption(
-        "Model A of step 5 (cause-specific discrete-time competing risks with the current gap and closing speed): "
-        "the probability of each decision in the next 0.1 s given no decision yet, posterior mean and 95% interval. "
-        "In-sample: the model was fitted on all 10 games, this one "
-        f"included. Gate 2 outcome: {results.metadata['race_gate_outcome']} ({results.metadata['race_gate_label']}); "
-        "the gain over the model without the race terms comes mostly from shots (docs/race_results.md). 'other' groups isolations, posts, "
-        "fouls drawn, turnovers and touch ends."
+        "The probability that the receiver shoots, passes, drives, dribbles or does something else in the next 0.1 s, given no "
+        "decision yet, from the current distance and how fast it closes. Line: mean; band: 95% interval. The model was fitted on "
+        "all ten games, this one included, so these are fitted values, not predictions for an unseen game. "
+        f"{held_out}"
+        "'other' groups isolations, post-ups, fouls drawn, turnovers and the end of the touch."
     )
 
 
@@ -211,27 +228,28 @@ def value_panel(episode: pd.Series, directory: str, results: ViewerResults | Non
     values = option_values(outputs, int(episode["receiver_id"]))
     if not values:
         return
-    st.subheader("Value of the options (step 6)")
+    st.subheader("Value of each option")
     rows = [
         {
             "option": value.option,
             "points": round(value.estimate, 3),
-            "interval": "n/a" if value.low is None else f"[{value.low:.3f}, {value.high:.3f}]",
-            "horizon": value.horizon,
+            "95% interval": "n/a" if value.low is None else f"[{value.low:.3f}, {value.high:.3f}]",
+            "points counted over": HORIZONS.get(value.horizon, value.horizon),
             "what it is": value.label,
         }
         for value in values
     ]
     st.dataframe(pd.DataFrame(rows), hide_index=True)
-    st.caption("Expected points of each option from step 6 (not causal). See docs/value_results.md for the assumptions behind each value.")
+    st.caption("Expected points of each option. These are averages, not the effect of choosing that option.")
 
 
 def main() -> None:
     st.set_page_config(page_title="Advantage race viewer", layout="wide")
     st.title("Advantage race: catches frame by frame")
     st.caption(
-        "ACB 2025-26, SkillCorner open tracking data (10 games). Each episode is a frontcourt catch after a completed pass: "
-        "how far the closest defender is, how fast the gap closes compared with the step 4 curve, and what the receiver decided."
+        "ACB 2025-26, ten games of SkillCorner open tracking data. Each catch is a frontcourt catch after a completed pass: "
+        "how far the closest defender is, how fast that space closes compared with the expected closing curve, and what the "
+        "receiver decided. " + METHOD_LINK
     )
     directory = cache_dir()
     try:
@@ -243,7 +261,7 @@ def main() -> None:
     with st.sidebar:
         st.header("Select")
         match = st.selectbox("Game", games, format_func=lambda item: item.label)
-        st.toggle("Step 4 curve with the catch's zone effect", value=True, key="zone_curve")
+        st.toggle("Expected curve for the catch's court zone", value=True, key="zone_curve")
         st.caption(results_message)
     if match is None:
         return
@@ -260,7 +278,7 @@ def main() -> None:
             "Receiver", [None, *sorted(candidates["receiver"].unique())], format_func=lambda item: "all" if item is None else item
         )
         decisions = st.multiselect("Decision", sorted(table["risk"].dropna().unique()))
-        at_risk_only = st.checkbox("Only catches in the race model (not decided at the catch)", value=True)
+        at_risk_only = st.checkbox("Only catches with a distance to follow (not decided at the catch)", value=True)
         shown = filter_episodes(table, offense, receiver, decisions, at_risk_only)
         st.caption(f"{len(shown)} of {len(table)} catches")
         if shown.empty:

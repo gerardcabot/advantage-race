@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -167,6 +168,17 @@ def fetch_bundle(url: str, sha256: str, destination: Path, transport: Transport)
     return destination
 
 
+PASS_LABEL = "average points after a pass in the ten games (the same for every catch)"
+DRIVE_LABEL = "this receiver's average after a drive, pulled towards the league average"
+AVERAGE_DRIVE_LABEL = "league-average drive (no season drives for this receiver)"
+RELEASE_TAG = re.compile(r"/releases/download/([^/]+)/")
+
+
+def results_source(url: str | None) -> str:
+    tag = RELEASE_TAG.search(url or "")
+    return f"Model results: {tag.group(1)} release (checksum verified)" if tag else "Model results: local export"
+
+
 @dataclass(frozen=True)
 class OptionValue:
     option: str
@@ -189,7 +201,7 @@ def pass_option(output: Mapping[str, Any]) -> OptionValue | None:
     if not isinstance(delivered, Mapping) or "estimate" not in delivered:
         return None
     low, high = _interval_bounds(delivered.get("interval"))
-    return OptionValue("pass", float(delivered["estimate"]), low, high, str(horizon), str(output.get("label", "")))
+    return OptionValue("pass", float(delivered["estimate"]), low, high, str(horizon), PASS_LABEL)
 
 
 def drive_option(output: Mapping[str, Any], player_id: int) -> OptionValue | None:
@@ -199,9 +211,9 @@ def drive_option(output: Mapping[str, Any], player_id: int) -> OptionValue | Non
         return None
     rows = {int(row["player_id"]): row for row in table.get("players", []) if "player_id" in row}
     if player_id in rows:
-        value, label = rows[player_id].get("v_drive"), "this receiver's drive value (shrunk towards the league)"
+        value, label = rows[player_id].get("v_drive"), DRIVE_LABEL
     else:
-        value, label = table.get("average_player", {}).get("v_drive"), "league-average driver (no season drives for this receiver)"
+        value, label = table.get("average_player", {}).get("v_drive"), AVERAGE_DRIVE_LABEL
     if not isinstance(value, Mapping) or "mean" not in value:
         return None
     low, high = _interval_bounds(value)
