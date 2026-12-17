@@ -1,6 +1,6 @@
 # Advantage race: how long an open catch lasts in the ACB
 
-Video: <YOUTUBE LINK>
+Video: https://youtu.be/W5zjc4Bzbkk
 
 ## The idea
 
@@ -86,6 +86,8 @@ Long runs are cached and resume where they stopped.
 ## Viewer
 
 The Streamlit viewer shows each catch frame by frame, with the closing curve and decision probabilities.
+
+Live viewer: https://advantage-race.streamlit.app
 
 ```bash
 uv sync --extra viewer
